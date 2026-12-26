@@ -54,7 +54,7 @@ sealed unsafe class NormalDumper : DumperBase {
 				if (peImage is null && i == 0) {
 					// 也许判断有误，尝试一下另一种格式。如果不是页面起始位置，必须是文件布局。
 					imageLayout = imageLayout == ImageLayout.File ? ImageLayout.Memory : ImageLayout.File;
-					peImage = DumpDotNetModule(process, address, ImageLayout.File, out fileName);
+					peImage = DumpDotNetModule(process, address, imageLayout, out fileName);
 				}
 
 				if (peImage is null)
@@ -71,13 +71,16 @@ sealed unsafe class NormalDumper : DumperBase {
 				Logger.Info($"Found assembly '{fileName}' at {Formatter.FormatHex(address)} and image layout is {imageLayout}");
 
 				fileName = EnsureValidFileName(fileName);
-				if (IsSameFile(directoryPath, fileName, peImage, originalFileCache))
-					continue;
+				lock (originalFileCache) {
+					// Assemblies with the same name can be found on several threads at once
+					if (IsSameFile(directoryPath, fileName, peImage, originalFileCache))
+						continue;
 
-				fileName = EnsureNoRepeatFileName(directoryPath, fileName);
-				var filePath = Path.Combine(directoryPath, fileName);
-				File.WriteAllBytes(filePath, peImage);
-				count++;
+					fileName = EnsureNoRepeatFileName(directoryPath, fileName);
+					var filePath = Path.Combine(directoryPath, fileName);
+					File.WriteAllBytes(filePath, peImage);
+					count++;
+				}
 			}
 		});
 		GC.Collect();

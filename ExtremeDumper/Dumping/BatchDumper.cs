@@ -13,6 +13,8 @@ namespace ExtremeDumper.Dumping;
 /// Batch dumping operations for multiple modules
 /// </summary>
 public static class BatchDumper {
+    private static readonly object reserveLock = new();
+
     /// <summary>
     /// Options for batch dumping
     /// </summary>
@@ -87,16 +89,13 @@ public static class BatchDumper {
         string outputDir,
         BatchDumpOptions options) {
         
-        var safeName = DumperBase.EnsureValidFileName(name);
-        var filePath = Path.Combine(outputDir, safeName);
-        
-        // Check for duplicate names
-        filePath = DumperBase.EnsureNoRepeatFileName(outputDir, safeName);
+        var filePath = ReserveFile(outputDir, name, handle);
 
         try {
             bool success = dumper.DumpModule(handle, layout, filePath);
             
             if (!success) {
+                File.Delete(filePath);
                 return new DumpResult {
                     ModuleName = name,
                     FilePath = filePath,
@@ -133,6 +132,21 @@ public static class BatchDumper {
                 Success = false,
                 Error = ex.Message
             };
+        }
+    }
+
+    /// <summary>
+    /// Creates an empty file with a unique name, so parallel dumps of modules with the same name don't overwrite each other
+    /// </summary>
+    private static string ReserveFile(string outputDir, string name, nuint handle) {
+        var safeName = DumperBase.EnsureValidFileName(name);
+        if (safeName.Length == 0)
+            safeName = Formatter.FormatHex(handle) + ".dll";
+
+        lock (reserveLock) {
+            var filePath = Path.Combine(outputDir, DumperBase.EnsureNoRepeatFileName(outputDir, safeName));
+            File.Create(filePath).Dispose();
+            return filePath;
         }
     }
 

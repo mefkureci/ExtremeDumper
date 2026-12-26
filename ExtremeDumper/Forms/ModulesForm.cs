@@ -291,7 +291,7 @@ partial class ModulesForm : Form {
 			domainName = null;
 		module = modules.Find(t => t.ImageBase == moduleHandle && (t as DotNetModuleInfo)?.DomainName == domainName);
 		Debug2.Assert(module is not null);
-		return true;
+		return module is not null;
 	}
 
 	void RefreshModuleList() {
@@ -343,9 +343,9 @@ partial class ModulesForm : Form {
 		}
 		modules.AddRange(dnModules);
 		var umModules = GetModules().Where(x => !dnModules.Any(y => x.ImageBase == y.ImageBase)).ToArray();
+		modules.AddRange(umModules);
 		foreach (var module in umModules)
 			yield return module;
-		modules.AddRange(modules);
 	}
 
 	static ListViewItem CreateListViewItem(ModuleInfo module) {

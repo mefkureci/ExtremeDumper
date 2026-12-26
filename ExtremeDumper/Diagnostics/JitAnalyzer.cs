@@ -11,7 +11,7 @@ public sealed record JitMethodInfo(uint MetadataToken, string Name, string TypeN
 	/// <summary>
 	/// <see langword="false"/> means the method has not been called yet and has no native code
 	/// </summary>
-	public bool IsJitted => NativeCode != 0;
+	public bool IsJitted => JitAnalyzer.IsNativeCode(NativeCode);
 }
 
 /// <summary>
@@ -19,6 +19,13 @@ public sealed record JitMethodInfo(uint MetadataToken, string Name, string TypeN
 /// Modeled on the attach/enumerate/detach pattern in <see cref="ManagedModulesProvider"/>.
 /// </summary>
 public static class JitAnalyzer {
+	/// <summary>
+	/// The CLR reports -1, not 0, as the address of a method which is not compiled yet
+	/// </summary>
+	internal static bool IsNativeCode(ulong address) {
+		return address is not (0 or uint.MaxValue or ulong.MaxValue);
+	}
+
 	public static IEnumerable<JitMethodInfo> EnumerateMethods(uint processId, nuint moduleImageBase) {
 		using var dataTarget = DataTarget.AttachToProcess((int)processId, false);
 		foreach (var runtime in dataTarget.ClrVersions.Select(t => t.CreateRuntime())) {

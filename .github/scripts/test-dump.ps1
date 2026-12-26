@@ -72,11 +72,17 @@ try {
   $tupleType = $dumpModules.GetParameters()[1].ParameterType.GetGenericArguments()[0]
   $memoryLayout = [Enum]::Parse($tupleType.GetGenericArguments()[1], 'Memory')
 
+  $dnlib = $tupleType.GetGenericArguments()[1].Assembly
+  $optionsType = $dnlib.GetType('dnlib.DotNet.ModuleCreationOptions', $true)
+  $dnlibLoad = $dnlib.GetType('dnlib.DotNet.ModuleDefMD', $true).GetMethod('Load', [Type[]]@([byte[]], $optionsType))
+
   function Assert-Dump([string]$Path, [string]$Name) {
     if (-not (Test-Path $Path)) { throw "$Path was not written" }
     $r = $batch.GetMethod('ValidateDumpFile', $flags).Invoke($null, @($Path))
     if (-not $r.Item1) { throw "$Path is invalid: $($r.Item2)" }
-    $actual = [Reflection.AssemblyName]::GetAssemblyName($Path).Name
+    $module = $dnlibLoad.Invoke($null, @([IO.File]::ReadAllBytes($Path), $null))
+    $actual = "$($module.Assembly.Name)"
+    $module.Dispose()
     if ($actual -ne $Name) { throw "$Path contains '$actual'" }
   }
 
@@ -139,16 +145,14 @@ try {
     $formType = Get-DumperType 'Forms.ModulesForm'
     Write-Host '     creating the form'
     $form = $formType.GetConstructors($flags)[0].Invoke(@($info, $box))
-    try {
       Write-Host '     listing the modules'
       $shown = @($formType.GetMethod('GetModulesAAD', $flags).Invoke($form, $null)).Count
       Write-Host '     checking the list'
       $known = @($formType.GetField('modules', $flags).GetValue($form))
       $native = @($known | Where-Object { $_.Name -eq 'kernel32.dll' }).Count
+      Write-Host "     shown: $shown, selectable: $($known.Count), kernel32.dll: $native"
       if ($known.Count -ne $shown -or $native -ne 1) { throw "shown: $shown, selectable: $($known.Count), kernel32.dll: $native" }
       "$shown modules"
-    }
-    finally { $form.Dispose() }
   }
 }
 finally {
