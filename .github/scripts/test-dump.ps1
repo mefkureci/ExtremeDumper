@@ -145,14 +145,26 @@ try {
     $formType = Get-DumperType 'Forms.ModulesForm'
     Write-Host '     creating the form'
     $form = $formType.GetConstructors($flags)[0].Invoke(@($info, $box))
-      Write-Host '     listing the modules'
-      $shown = @($formType.GetMethod('GetModulesAAD', $flags).Invoke($form, $null)).Count
-      Write-Host '     checking the list'
-      $known = @($formType.GetField('modules', $flags).GetValue($form))
-      $native = @($known | Where-Object { $_.Name -eq 'kernel32.dll' }).Count
-      Write-Host "     shown: $shown, selectable: $($known.Count), kernel32.dll: $native"
-      if ($known.Count -ne $shown -or $native -ne 1) { throw "shown: $shown, selectable: $($known.Count), kernel32.dll: $native" }
-      "$shown modules"
+    Write-Host '     listing the modules'
+    $shown = @($formType.GetMethod('GetModulesAAD', $flags).Invoke($form, $null)).Count
+    Write-Host '     checking the list'
+    $known = @($formType.GetField('modules', $flags).GetValue($form))
+    $native = @($known | Where-Object { $_.Name -eq 'kernel32.dll' }).Count
+    Write-Host "     shown: $shown, selectable: $($known.Count), kernel32.dll: $native"
+    if ($known.Count -ne $shown -or $native -ne 1) { throw "shown: $shown, selectable: $($known.Count), kernel32.dll: $native" }
+    "$shown modules"
+  }
+
+  Check 'modules view: opens and closes' {
+    $info = (Get-DumperType 'Diagnostics.DefaultProcessesProvider').GetMethod('GetProcessInfo', $flags).Invoke($null, @($id))
+    $box = [Activator]::CreateInstance([Runtime.CompilerServices.StrongBox`1].MakeGenericType($dumperType))
+    $script:form = (Get-DumperType 'Forms.ModulesForm').GetConstructors($flags)[0].Invoke(@($info, $box))
+    $timer = New-Object Windows.Forms.Timer
+    $timer.Interval = 1000
+    $timer.add_Tick({ $this.Stop(); $script:form.Close() })
+    $timer.Start()
+    Write-Host '     running the form'
+    [Windows.Forms.Application]::Run($script:form)
   }
 }
 finally {

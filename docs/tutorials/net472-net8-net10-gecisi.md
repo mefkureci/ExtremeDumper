@@ -49,7 +49,9 @@ powershell -File .github\scripts\test-antiantidump.ps1 bin\Release\net472\Extrem
 
 ## Test edilmeyenler
 
-- x86 enjeksiyon ve CLR v2 hedefleri
+- CLR v2 hedefleri
 - net8 / net10 x86 programının açılması
-- Dosyaya döküm, hit-trigger ve JIT ısıtma
+- JIT ısıtma
 - net8 sürümünün enjeksiyonu .NET 8 yerine .NET 10 üzerinde denendi
+
+Döküm ve hit-trigger için: [dokum-hatalari.md](dokum-hatalari.md)
