@@ -21,7 +21,13 @@
 		<EmbeddedResource Include="..\ExtremeDumper.LoaderHook\bin\x64\$(Configuration)\ExtremeDumper.LoaderHook.dll" Link="costura_win_x64\ExtremeDumper.LoaderHook.dll" />
 	</ItemGroup>
 	
+	<PropertyGroup Condition="'$(TargetFramework)' == 'net472'">
+		<!-- dotnet build can't write the form icons to .NET Framework resources without this -->
+		<GenerateResourceUsePreserializedResources>true</GenerateResourceUsePreserializedResources>
+	</PropertyGroup>
+	
 	<ItemGroup Condition="'$(TargetFramework)' == 'net472'">
+		<PackageReference Include="System.Resources.Extensions" Version="10.0.16" />
 		<PackageReference Include="System.Text.Json" Version="10.0.16" />
 	</ItemGroup>
 	

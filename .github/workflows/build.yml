@@ -20,6 +20,8 @@ jobs:
         dotnet-version: |
           8.0.x
           10.0.x
+    - name: Use the .NET 10 SDK
+      run: dotnet new globaljson --sdk-version 10.0.100 --roll-forward latestFeature
     - uses: microsoft/setup-msbuild@v2
     - name: Build LoaderHook (Win32)
       run: msbuild ExtremeDumper.LoaderHook\ExtremeDumper.LoaderHook.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:SolutionDir=${{ github.workspace }}\

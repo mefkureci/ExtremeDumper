@@ -72,11 +72,12 @@ partial class JitMethodsForm : Form {
 			return;
 		}
 
-		var cancelEvent = new EventWaitHandle(false, EventResetMode.ManualReset, $"ExtremeDumper_JitHit_{Guid.NewGuid():N}");
-		var parameters = new Handlers.WaitForJitHitParameters {
+		var cancelEventName = $"ExtremeDumper_JitHit_{Guid.NewGuid():N}";
+		var cancelEvent = new EventWaitHandle(false, EventResetMode.ManualReset, cancelEventName);
+		var parameters = new AntiAntiDump.Handlers.WaitForJitHitParameters {
 			Module = moduleInfo,
 			MethodToken = method.MetadataToken,
-			CancelEventName = cancelEvent.Name ?? string.Empty
+			CancelEventName = cancelEventName
 		};
 
 		var waitTask = System.Threading.Tasks.Task.Run(() => client.WaitForJitHit(parameters, out var result) ? result : null);
