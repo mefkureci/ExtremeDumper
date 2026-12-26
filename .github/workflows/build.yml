@@ -50,6 +50,12 @@ jobs:
           }
         }
         if ($failed) { exit 1 }
+    - name: Test AntiAntiDump injection (net472)
+      shell: powershell
+      run: .\.github\scripts\test-antiantidump.ps1 bin\Release\net472\ExtremeDumper.exe
+    - name: Test AntiAntiDump injection (net8)
+      shell: pwsh
+      run: .\.github\scripts\test-antiantidump.ps1 bin\Release\net8.0-windows\ExtremeDumper.dll
     - uses: actions/upload-artifact@v4
       with:
         name: ExtremeDumper
