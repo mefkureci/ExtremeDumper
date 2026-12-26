@@ -113,21 +113,6 @@ try {
     foreach ($f in $files) { Assert-Dump $f.FullName 'TestTarget' }
   }
 
-  Check 'modules view: native modules with AntiAntiDump' {
-    $info = (Get-DumperType 'Diagnostics.DefaultProcessesProvider').GetMethod('GetProcessInfo', $flags).Invoke($null, @($id))
-    $box = [Activator]::CreateInstance([Runtime.CompilerServices.StrongBox`1].MakeGenericType($dumperType))
-    $formType = Get-DumperType 'Forms.ModulesForm'
-    $form = $formType.GetConstructors($flags)[0].Invoke(@($info, $box))
-    try {
-      $shown = @($formType.GetMethod('GetModulesAAD', $flags).Invoke($form, $null)).Count
-      $known = @($formType.GetField('modules', $flags).GetValue($form))
-      $native = @($known | Where-Object { $_.Name -eq 'kernel32.dll' }).Count
-      if ($known.Count -ne $shown -or $native -ne 1) { throw "shown: $shown, selectable: $($known.Count), kernel32.dll: $native" }
-      "$shown modules"
-    }
-    finally { $form.Dispose() }
-  }
-
   Check 'hit-trigger' {
     $methods = @((Get-DumperType 'Diagnostics.JitAnalyzer').GetMethod('EnumerateMethods', $flags).Invoke($null, @($id, $base)))
     $late = $methods | Where-Object { $_.Name -eq 'Late' }
@@ -146,6 +131,24 @@ try {
     if (-not $client.WaitForJitHit($p, [ref]$r)) { throw 'WaitForJitHit failed' }
     if ($r.Outcome -ne 0) { throw "outcome $($r.Outcome) after $($r.ElapsedMilliseconds) ms (0 = hit, 1 = timeout)" }
     "after $($r.ElapsedMilliseconds) ms"
+  }
+
+  Check 'modules view: native modules with AntiAntiDump' {
+    $info = (Get-DumperType 'Diagnostics.DefaultProcessesProvider').GetMethod('GetProcessInfo', $flags).Invoke($null, @($id))
+    $box = [Activator]::CreateInstance([Runtime.CompilerServices.StrongBox`1].MakeGenericType($dumperType))
+    $formType = Get-DumperType 'Forms.ModulesForm'
+    Write-Host '     creating the form'
+    $form = $formType.GetConstructors($flags)[0].Invoke(@($info, $box))
+    try {
+      Write-Host '     listing the modules'
+      $shown = @($formType.GetMethod('GetModulesAAD', $flags).Invoke($form, $null)).Count
+      Write-Host '     checking the list'
+      $known = @($formType.GetField('modules', $flags).GetValue($form))
+      $native = @($known | Where-Object { $_.Name -eq 'kernel32.dll' }).Count
+      if ($known.Count -ne $shown -or $native -ne 1) { throw "shown: $shown, selectable: $($known.Count), kernel32.dll: $native" }
+      "$shown modules"
+    }
+    finally { $form.Dispose() }
   }
 }
 finally {

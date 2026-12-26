@@ -61,14 +61,17 @@ jobs:
       run: .\.github\scripts\test-antiantidump.ps1 bin\Release\net10.0-windows\ExtremeDumper.dll
     - name: Test dumping (net472)
       if: success() || failure()
+      timeout-minutes: 2
       shell: powershell
       run: .\.github\scripts\test-dump.ps1 bin\Release\net472\ExtremeDumper.exe
     - name: Test dumping (net472, x86)
       if: success() || failure()
+      timeout-minutes: 2
       shell: cmd
       run: C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github\scripts\test-dump.ps1 bin\Release\net472\ExtremeDumper.exe
     - name: Test dumping (net10)
       if: success() || failure()
+      timeout-minutes: 2
       shell: pwsh
       run: .\.github\scripts\test-dump.ps1 bin\Release\net10.0-windows\ExtremeDumper.dll
     - uses: actions/upload-artifact@v4
