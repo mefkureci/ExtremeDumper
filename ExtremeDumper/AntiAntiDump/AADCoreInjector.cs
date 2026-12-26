@@ -7,6 +7,8 @@ using ExtremeDumper.Logging;
 namespace ExtremeDumper.AntiAntiDump;
 
 static class AADCoreInjector {
+	const string PayloadResourceName = "ExtremeDumper.AntiAntiDump.Payload.dll";
+
 	static string dllPath = string.Empty;
 	static string moduleName = string.Empty;
 
@@ -28,7 +30,7 @@ static class AADCoreInjector {
 	}
 
 	static byte[] GetAADCore(bool obfuscate, out string fileName) {
-		using var module = ModuleDefMD.Load(typeof(AADServer).Module);
+		using var module = ModuleDefMD.Load(ReadPayload());
 		if (obfuscate) {
 			var t = Guid.NewGuid().ToString();
 			module.Name = $"{t}.dll";
@@ -37,6 +39,18 @@ static class AADCoreInjector {
 		fileName = $"{module.Assembly.Name}.dll";
 		using var stream = new MemoryStream();
 		module.Write(stream);
+		return stream.ToArray();
+	}
+
+	/// <summary>
+	/// Always the net35 build, typeof(AADServer).Module can be a .NET 8 assembly that CLR v2/v4 can't load
+	/// </summary>
+	static byte[] ReadPayload() {
+		using var resource = typeof(AADCoreInjector).Assembly.GetManifestResourceStream(PayloadResourceName);
+		if (resource is null)
+			throw new InvalidOperationException($"Embedded resource '{PayloadResourceName}' is missing.");
+		using var stream = new MemoryStream();
+		resource.CopyTo(stream);
 		return stream.ToArray();
 	}
 

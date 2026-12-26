@@ -199,6 +199,7 @@ public static class BatchDumper {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase
         };
         
-        await File.WriteAllTextAsync(outputPath, JsonSerializer.Serialize(results, options));
+        // File.WriteAllTextAsync does not exist in .NET Framework
+        await Task.Run(() => File.WriteAllText(outputPath, JsonSerializer.Serialize(results, options)));
     }
 }

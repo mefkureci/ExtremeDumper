@@ -1,0 +1,56 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+    - uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: |
+          8.0.x
+          10.0.x
+    - uses: microsoft/setup-msbuild@v2
+    - name: Build LoaderHook (Win32)
+      run: msbuild ExtremeDumper.LoaderHook\ExtremeDumper.LoaderHook.vcxproj /p:Configuration=Release /p:Platform=Win32 /p:SolutionDir=${{ github.workspace }}\
+    - name: Build LoaderHook (x64)
+      run: msbuild ExtremeDumper.LoaderHook\ExtremeDumper.LoaderHook.vcxproj /p:Configuration=Release /p:Platform=x64 /p:SolutionDir=${{ github.workspace }}\
+    - name: Build net472, net8 and net10
+      run: dotnet build ExtremeDumper-x86\ExtremeDumper-x86.csproj -c Release
+    - name: Check that every build starts
+      shell: pwsh
+      run: |
+        $failed = $false
+        # The runner has no x86 desktop runtime, so the x86 exe is only started for net472
+        foreach ($exe in 'net472\ExtremeDumper.exe', 'net472\ExtremeDumper-x86.exe', 'net8.0-windows\ExtremeDumper.exe', 'net10.0-windows\ExtremeDumper.exe') {
+          $path = Join-Path 'bin\Release' $exe
+          $p = Start-Process $path -PassThru -RedirectStandardError "$env:RUNNER_TEMP\err.txt" -RedirectStandardOutput "$env:RUNNER_TEMP\out.txt"
+          Start-Sleep 8
+          if ($p.HasExited) {
+            $failed = $true
+            Write-Host "FAIL $exe exited with $($p.ExitCode)"
+            Get-Content "$env:RUNNER_TEMP\err.txt", "$env:RUNNER_TEMP\out.txt"
+          }
+          else {
+            Write-Host "OK   $exe"
+            $p.Kill()
+            $p.WaitForExit()
+          }
+        }
+        if ($failed) { exit 1 }
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ExtremeDumper
+        path: |
+          bin/Release/
+          !bin/Release/**/*.pdb

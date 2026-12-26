@@ -16,9 +16,4 @@
 		<DebugType>portable</DebugType>
 		<DebugSymbols>true</DebugSymbols>
 	</PropertyGroup>
-	
-	<!-- Global Package References for Modern Features -->
-	<ItemGroup>
-		<PackageReference Include="System.Text.Json" Version="8.0.5" />
-	</ItemGroup>
 </Project>

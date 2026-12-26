@@ -3,55 +3,38 @@
 		<UseWindowsForms>true</UseWindowsForms>
 		<Description>.NET Assemblies Dumper - Enhanced with modern libraries and dual-targeting</Description>
 		<ApplicationIcon>..\ExtremeDumper\Images\ExtremeDumper.ico</ApplicationIcon>
-		<TargetFrameworks>net462;net8.0-windows</TargetFrameworks>
-		<LangVersion>12.0</LangVersion>
-		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<Nullable>enable</Nullable>
+		<TargetFrameworks>net472;net8.0-windows;net10.0-windows</TargetFrameworks>
 		<OutputType>Exe</OutputType>
 		<OutputPath>..\bin\$(Configuration)</OutputPath>
 		<ApplicationManifest>app.manifest</ApplicationManifest>
 	</PropertyGroup>
+	<Import Project="..\ExtremeDumper.Common.props" />
 	
-	<ItemGroup Condition="'$(TargetFramework)' == 'net462'">
-		<PackageReference Include="System.Text.Json" Version="8.0.5" />
-		<PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="8.0.0" />
+	<PropertyGroup Condition="'$(TargetFramework)' != 'net472'">
+		<!-- Costura embeds the dependencies, a deps.json listing them as separate files would stop the host -->
+		<GenerateDependencyFile>false</GenerateDependencyFile>
+	</PropertyGroup>
+	
+	<ItemGroup>
+		<!-- Costura 6 requires the costura_win_* folder names -->
+		<EmbeddedResource Include="..\ExtremeDumper.LoaderHook\bin\Win32\$(Configuration)\ExtremeDumper.LoaderHook.dll" Link="costura_win_x86\ExtremeDumper.LoaderHook.dll" />
+		<EmbeddedResource Include="..\ExtremeDumper.LoaderHook\bin\x64\$(Configuration)\ExtremeDumper.LoaderHook.dll" Link="costura_win_x64\ExtremeDumper.LoaderHook.dll" />
+	</ItemGroup>
+	
+	<ItemGroup Condition="'$(TargetFramework)' == 'net472'">
+		<PackageReference Include="System.Text.Json" Version="10.0.16" />
 	</ItemGroup>
 	
 	<ItemGroup>
-		<EmbeddedResource Include="..\ExtremeDumper.LoaderHook\bin\Win32\$(Configuration)\ExtremeDumper.LoaderHook.dll" Link="costura32\ExtremeDumper.LoaderHook.dll" Condition="'$(TargetFramework)' == 'net462'" />
-		<EmbeddedResource Include="..\ExtremeDumper.LoaderHook\bin\x64\$(Configuration)\ExtremeDumper.LoaderHook.dll" Link="costura64\ExtremeDumper.LoaderHook.dll" Condition="'$(TargetFramework)' == 'net462'" />
-	</ItemGroup>
-	
-	<ItemGroup>
-		<!-- Modern .NET Runtime & Diagnostics -->
 		<PackageReference Include="Microsoft.Diagnostics.Runtime" Version="3.1.512801" />
-
-		<!-- Advanced PE Analysis -->
-		<PackageReference Include="AsmResolver.PE" Version="5.5.1" />
-		<PackageReference Include="AsmResolver.DotNet" Version="5.5.1" />
-
-		<!-- Disassembler for Memory Analysis -->
-		<PackageReference Include="Iced" Version="1.21.0" />
-
-		<!-- Keep dnlib for compatibility -->
-		<PackageReference Include="dnlib" Version="4.3.0" />
-
-		<!-- Native Process Access -->
+		<PackageReference Include="AsmResolver.PE" Version="6.1.0" />
+		<PackageReference Include="AsmResolver.DotNet" Version="6.1.0" />
+		<PackageReference Include="Iced" Version="1.22.0" />
+		<PackageReference Include="dnlib" Version="5.0.0" />
 		<PackageReference Include="NativeSharp-lib" Version="3.0.0.1" />
-
-		<!-- UI Dialogs -->
 		<PackageReference Include="Ookii.Dialogs.WinForms" Version="4.0.0" />
-
-		<!-- Hooking Library (for advanced injection) -->
-		<PackageReference Include="EasyHook" Version="2.7.7097" />
-
-		<!-- Fody Weaving -->
-		<PackageReference Include="Costura.Fody" Version="5.7.0">
-			<PrivateAssets>all</PrivateAssets>
-		</PackageReference>
-		<PackageReference Include="Fody" Version="6.8.2">
-			<PrivateAssets>all</PrivateAssets>
-		</PackageReference>
+		<PackageReference Include="Costura.Fody" Version="6.2.0" PrivateAssets="all" />
+		<PackageReference Include="Fody" Version="6.9.3" PrivateAssets="all" />
 	</ItemGroup>
 	
 	<ItemGroup>
@@ -72,4 +55,17 @@
 			<LastGenOutput>Resources.Designer.cs</LastGenOutput>
 		</EmbeddedResource>
 	</ItemGroup>
+	
+	<!--
+		The assembly injected by AntiAntiDump must run on CLR v2 and v4, so the net35 build is embedded
+		whatever the target framework of ExtremeDumper itself is.
+	-->
+	<Target Name="EmbedAntiAntiDumpPayload" BeforeTargets="AssignTargetPaths">
+		<MSBuild Projects="..\ExtremeDumper.AntiAntiDump\ExtremeDumper.AntiAntiDump.csproj" Properties="TargetFramework=net35" RemoveProperties="RuntimeIdentifier;SelfContained">
+			<Output TaskParameter="TargetOutputs" ItemName="AntiAntiDumpPayload" />
+		</MSBuild>
+		<ItemGroup>
+			<EmbeddedResource Include="@(AntiAntiDumpPayload)" LogicalName="ExtremeDumper.AntiAntiDump.Payload.dll" WithCulture="false" Type="Non-Resx" />
+		</ItemGroup>
+	</Target>
 </Project>
