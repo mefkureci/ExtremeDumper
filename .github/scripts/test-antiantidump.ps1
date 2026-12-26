@@ -28,6 +28,10 @@ try {
   if ($total -eq 0) { throw 'The module list is empty.' }
   Write-Host "OK   AntiAntiDump: $total modules"
 }
+catch {
+  Write-Host $_.Exception.GetBaseException().ToString()
+  throw
+}
 finally {
   Stop-Process -Id $target.Id -Force -ErrorAction SilentlyContinue
 }

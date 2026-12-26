@@ -56,6 +56,9 @@ jobs:
     - name: Test AntiAntiDump injection (net8)
       shell: pwsh
       run: .\.github\scripts\test-antiantidump.ps1 bin\Release\net8.0-windows\ExtremeDumper.dll
+    - name: Test AntiAntiDump injection (net10)
+      shell: pwsh
+      run: .\.github\scripts\test-antiantidump.ps1 bin\Release\net10.0-windows\ExtremeDumper.dll
     - uses: actions/upload-artifact@v4
       with:
         name: ExtremeDumper

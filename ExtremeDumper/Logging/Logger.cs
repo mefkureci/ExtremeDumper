@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -238,9 +239,13 @@ static partial class Logger {
 	}
 
 	static InternalGetCurrentMethodDelegate CreateInternalGetCurrentMethod() {
+		var internalGetCurrentMethod = typeof(MethodBase).Module.GetType("System.Reflection.RuntimeMethodInfo")?.GetMethod("InternalGetCurrentMethod", BindingFlags.NonPublic | BindingFlags.Static);
+		if (internalGetCurrentMethod is null)
+			return (ref StackCrawlMark _) => new StackFrame(2).GetMethod()!;
+		// Only .NET Framework has this internal method. Frames: 0 = this lambda, 1 = Logger method, 2 = its caller
+
 		var dynamicMethod = new DynamicMethod("InternalGetCurrentMethod_Proxy", typeof(MethodBase), new[] { typeof(StackCrawlMark).MakeByRefType() }, typeof(Logger), true);
 		var generator = dynamicMethod.GetILGenerator();
-		var internalGetCurrentMethod = typeof(MethodBase).Module.GetType("System.Reflection.RuntimeMethodInfo").GetMethod("InternalGetCurrentMethod", BindingFlags.NonPublic | BindingFlags.Static);
 
 		generator.Emit(OpCodes.Ldarg_0);
 		generator.Emit(OpCodes.Call, internalGetCurrentMethod);
