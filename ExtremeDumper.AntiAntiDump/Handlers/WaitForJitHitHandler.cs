@@ -94,7 +94,8 @@ sealed class WaitForJitHitHandler : ICommandHandler {
 			}
 		}
 		finally {
-			cancelEvent?.Dispose();
+			// WaitHandle.Dispose is not public in .NET Framework 3.5
+			cancelEvent?.Close();
 		}
 	}
 
