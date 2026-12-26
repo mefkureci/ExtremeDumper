@@ -59,6 +59,18 @@ jobs:
     - name: Test AntiAntiDump injection (net10)
       shell: pwsh
       run: .\.github\scripts\test-antiantidump.ps1 bin\Release\net10.0-windows\ExtremeDumper.dll
+    - name: Test dumping (net472)
+      if: success() || failure()
+      shell: powershell
+      run: .\.github\scripts\test-dump.ps1 bin\Release\net472\ExtremeDumper.exe
+    - name: Test dumping (net472, x86)
+      if: success() || failure()
+      shell: cmd
+      run: C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github\scripts\test-dump.ps1 bin\Release\net472\ExtremeDumper.exe
+    - name: Test dumping (net10)
+      if: success() || failure()
+      shell: pwsh
+      run: .\.github\scripts\test-dump.ps1 bin\Release\net10.0-windows\ExtremeDumper.dll
     - uses: actions/upload-artifact@v4
       with:
         name: ExtremeDumper
