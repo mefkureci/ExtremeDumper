@@ -96,6 +96,25 @@ try {
     }
   }
 
+  # IL code, RVAs, entry point, flags and resources
+  function Get-ModuleText([string]$Path) {
+    $module = $dnlibLoad.Invoke($null, @([IO.File]::ReadAllBytes($Path), $null))
+    "entry point: $($module.EntryPoint), flags: $($module.Cor20HeaderFlags)"
+    foreach ($type in $module.GetTypes()) {
+      foreach ($method in $type.Methods) {
+        "$($method.FullName) $($method.RVA): $(@($method.Body.Instructions | ForEach-Object { "$_" }) -join '; ')"
+      }
+    }
+    foreach ($resource in $module.Resources) { "$($resource.Name): $($resource.CreateReader().Length) bytes" }
+    $module.Dispose()
+  }
+  function Assert-SameModule([string]$Path, [string]$Original) {
+    $a = @(Get-ModuleText $Path); $b = @(Get-ModuleText $Original)
+    for ($i = 0; $i -lt [Math]::Max($a.Count, $b.Count); $i++) {
+      if ($a[$i] -ne $b[$i]) { throw "dump: '$($a[$i])', original: '$($b[$i])'" }
+    }
+  }
+
   $all = "$work\all"
   New-Item -ItemType Directory $all | Out-Null
   Check 'dump process' {
@@ -240,6 +259,26 @@ public static class Broken {
       Set(pe, last + 0x10, 0x7FFFFE00);
       File.WriteAllBytes(Path.Combine(dir, "TestRaw.bin"), pe);
       list.WriteLine("TestRaw|0");
+
+      // Only the MZ and PE signatures are erased
+      pe = Map(File.ReadAllBytes(Path.Combine(dir, "TestSig.dll")), 0);
+      nt = BitConverter.ToInt32(pe, 0x3C);
+      pe[0] = pe[1] = 0;
+      Set(pe, nt, 0);
+      File.WriteAllBytes(Path.Combine(dir, "TestSig.bin"), pe);
+      list.WriteLine("TestSig|0");
+
+      // All headers are erased, memory layout
+      pe = Map(File.ReadAllBytes(Path.Combine(dir, "TestHdr.dll")), 0);
+      Array.Clear(pe, 0, 0x1000);
+      File.WriteAllBytes(Path.Combine(dir, "TestHdr.bin"), pe);
+      list.WriteLine("TestHdr|0");
+
+      // All headers are erased, file layout
+      pe = File.ReadAllBytes(Path.Combine(dir, "TestFlat.dll"));
+      Array.Clear(pe, 0, 0x200);
+      File.WriteAllBytes(Path.Combine(dir, "TestFlat.bin"), pe);
+      list.WriteLine("TestFlat|0");
     }
   }
 
@@ -269,10 +308,10 @@ public static class Broken {
 $resource = New-Object byte[] 0x10000
 for ($i = 0; $i -lt $resource.Length; $i++) { $resource[$i] = 0xA5 }
 [IO.File]::WriteAllBytes("$work\fill.res", $resource)
-foreach ($name in 'TestLong', 'TestGuard', 'TestExtra', 'TestAlign', 'TestRaw') {
+foreach ($name in 'TestLong', 'TestGuard', 'TestExtra', 'TestAlign', 'TestRaw', 'TestSig', 'TestHdr', 'TestFlat', 'TestErasedLib') {
   "public class $name { public static int Value() { return 3; } }" | Set-Content "$work\$name.cs"
   $options = @('/nologo', '/target:library', "/out:$work\$name.dll", "$work\$name.cs")
-  if ($name -eq 'TestGuard') { $options += "/resource:$work\fill.res,fill" }
+  if ($name -in 'TestGuard', 'TestSig', 'TestHdr', 'TestFlat', 'TestErasedLib') { $options += "/resource:$work\fill.res,fill" }
   & $csc $options
 }
 # Windows does not accept file names longer than 255 characters, an assembly name can be longer
@@ -333,6 +372,19 @@ try {
     Assert-Dump "$all\TestRaw.dll" 'TestRaw'
     $size = (Get-Item "$all\TestRaw.dll").Length
     if ($size -gt 1MB) { throw "$size bytes" }
+  }
+  foreach ($broken in 'TestSig', 'TestHdr', 'TestFlat') {
+    Check "erased headers: $broken" {
+      Assert-Dump "$all\$broken.dll" $broken
+      Assert-SameModule "$all\$broken.dll" "$work\$broken.dll"
+      $entry = @((Get-Content "$all\dump.json" -Raw | ConvertFrom-Json).files | Where-Object { $_.name -eq "$broken.dll" })
+      $expected = if ($broken -eq 'TestSig') { 'signatures' } else { 'header' }
+      if ($entry.Count -ne 1 -or $entry[0].repaired -ne $expected) { throw "dump.json: '$($entry[0].repaired)' instead of '$expected'" }
+    }
+  }
+  Check 'erased headers: intact images are not marked as repaired' {
+    $marked = @((Get-Content "$all\dump.json" -Raw | ConvertFrom-Json).files | Where-Object { $_.repaired } | ForEach-Object { $_.name } | Sort-Object)
+    if ("$marked" -ne 'TestFlat.dll TestHdr.dll TestSig.dll') { throw "$marked" }
   }
   # Not $name: Check has a parameter with that name
   foreach ($broken in 'TestGuard', 'TestExtra', 'TestRaw') {
@@ -562,6 +614,58 @@ try {
     foreach ($task in $tasks) { $r = "$(Wait-Background $task 20000)"; if ($r -ne 'ok') { throw $r } }
     "4 x 150 requests, $(@($now).Count) modules, $helpers of them helpers"
   }
+}
+finally {
+  Stop-Process -Id $target.Id -Force -ErrorAction SilentlyContinue
+}
+# Programs that erase the headers of their own modules after they were loaded
+@'
+using System;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+public static class Erased {
+  [DllImport("kernel32.dll")] static extern bool VirtualProtect(IntPtr address, IntPtr size, uint protect, out uint old);
+  static void Main(string[] args) {
+    Assembly lib = Assembly.LoadFrom(Path.Combine(args[0], "TestErasedLib.dll"));
+    lib.GetType("TestErasedLib").GetMethod("Value").Invoke(null, null);
+    long main = Erase(typeof(Erased).Module, false), other = Erase(lib.ManifestModule, true);
+    File.WriteAllText(Path.Combine(args[0], "erased.tmp"), main + "|" + other);
+    File.Move(Path.Combine(args[0], "erased.tmp"), Path.Combine(args[0], "erased.txt"));
+    Thread.Sleep(120000);
+  }
+  static long Erase(Module module, bool headers) {
+    IntPtr image = Marshal.GetHINSTANCE(module);
+    int optional = Marshal.ReadInt32(image, 0x3C) + 0x18;
+    int cor = Marshal.ReadInt32(image, optional + (Marshal.ReadInt16(image, optional) == 0x10B ? 0xD0 : 0xE0));
+    Clear((IntPtr)(image.ToInt64() + cor), 0x48);
+    if (headers) Clear(image, 0x1000);
+    return image.ToInt64();
+  }
+  static void Clear(IntPtr address, int size) {
+    uint old;
+    if (!VirtualProtect(address, (IntPtr)size, 0x40, out old)) throw new Exception("VirtualProtect");
+    Marshal.Copy(new byte[size], 0, address, size);
+    VirtualProtect(address, (IntPtr)size, old, out old);
+  }
+}
+'@ | Set-Content "$work\erased.cs"
+& $csc /nologo /platform:$platform "/resource:$work\fill.res,fill" /out:"$work\TestErased.exe" "$work\erased.cs"
+$target = Start-Process "$work\TestErased.exe" -ArgumentList "`"$work`"" -PassThru
+try {
+  for ($i = 0; $i -lt 40 -and -not (Test-Path "$work\erased.txt"); $i++) { Start-Sleep -Milliseconds 500 }
+  $script:erasedBase = (Get-Content "$work\erased.txt").Split('|')
+  function Test-Erased([int]$Index, [string]$File) {
+    $path = "$work\dump-$File"
+    $dumper = $create.Invoke($null, @([uint32]$target.Id, [Enum]::Parse($dumperType, 'AntiAntiDump')))
+    try { if (-not $dumper.DumpModule([UIntPtr][uint64]$script:erasedBase[$Index], $memoryLayout, $path)) { throw 'DumpModule returned false' } }
+    finally { $dumper.Dispose() }
+    Assert-Dump $path ([IO.Path]::GetFileNameWithoutExtension($File))
+    Assert-SameModule $path "$work\$File"
+  }
+  Check 'AntiAntiDump: COR20 header erased' { Test-Erased 0 'TestErased.exe' }
+  Check 'AntiAntiDump: PE and COR20 headers erased' { Test-Erased 1 'TestErasedLib.dll' }
 }
 finally {
   Stop-Process -Id $target.Id -Force -ErrorAction SilentlyContinue
