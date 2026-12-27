@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
@@ -9,6 +10,11 @@ namespace ExtremeDumper.Dumping;
 
 abstract class DumperBase : IDumper {
 	static readonly char[] InvalidFileNameChars = Path.GetInvalidFileNameChars();
+
+	/// <summary>
+	/// Assembly names come from the target process and can be longer than what Windows accepts as a file name
+	/// </summary>
+	const int MaxFileNameLength = 100;
 
 	protected readonly NativeProcess process;
 
@@ -29,7 +35,18 @@ abstract class DumperBase : IDumper {
 			if (!InvalidFileNameChars.Contains(chr))
 				newFileName.Append(chr);
 		}
-		return newFileName.ToString();
+		return LimitFileName(newFileName.ToString());
+	}
+
+	static string LimitFileName(string fileName) {
+		if (fileName.Length <= MaxFileNameLength)
+			return fileName;
+
+		foreach (var suffix in new[] { ".partial.dll", ".partial.exe", ".dll", ".exe" }) {
+			if (fileName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+				return fileName.Substring(0, MaxFileNameLength - suffix.Length) + suffix;
+		}
+		return fileName.Substring(0, MaxFileNameLength);
 	}
 
 	protected static bool IsSameFile(string directoryPath, string fileName, byte[] data, ConcurrentDictionary<string, byte[]> originalFileCache) {

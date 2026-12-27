@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Threading.Tasks;
@@ -17,12 +18,14 @@ sealed unsafe class NormalDumper : DumperBase {
 	[HandleProcessCorruptedStateExceptions]
 	public override bool DumpModule(nuint moduleHandle, ImageLayout imageLayout, string filePath) {
 		try {
-			var peImage = PEImageDumper.Dump(process, moduleHandle, ref imageLayout);
+			var peImage = PEImageDumper.Dump(process, moduleHandle, ref imageLayout, out var missingRanges);
 			if (peImage is null)
 				return false;
 
 			peImage = PEImageDumper.ConvertImageLayout(peImage, imageLayout, ImageLayout.File);
 			File.WriteAllBytes(filePath, peImage);
+			if (missingRanges.Count != 0)
+				Logger.Warning($"The dump is incomplete, unreadable memory was filled with zeros: {PEImageDumper.FormatRanges(moduleHandle, missingRanges)}");
 			return true;
 		}
 		catch (Exception ex) {
@@ -50,11 +53,11 @@ sealed unsafe class NormalDumper : DumperBase {
 
 				var imageLayout = i == 0 ? GetProbableImageLayout(page) : ImageLayout.File;
 				nuint address = (nuint)pageInfo.Address + (uint)i;
-				var peImage = DumpDotNetModule(process, address, imageLayout, out var fileName);
+				var peImage = DumpDotNetModule(process, address, imageLayout, out var fileName, out var missingRanges);
 				if (peImage is null && i == 0) {
 					// 也许判断有误，尝试一下另一种格式。如果不是页面起始位置，必须是文件布局。
 					imageLayout = imageLayout == ImageLayout.File ? ImageLayout.Memory : ImageLayout.File;
-					peImage = DumpDotNetModule(process, address, imageLayout, out fileName);
+					peImage = DumpDotNetModule(process, address, imageLayout, out fileName, out missingRanges);
 				}
 
 				if (peImage is null)
@@ -70,16 +73,27 @@ sealed unsafe class NormalDumper : DumperBase {
 
 				Logger.Info($"Found assembly '{fileName}' at {Formatter.FormatHex(address)} and image layout is {imageLayout}");
 
+				if (missingRanges.Count != 0) {
+					Logger.Warning($"Assembly '{fileName}' is incomplete, unreadable memory was filled with zeros: {PEImageDumper.FormatRanges(address, missingRanges)}");
+					fileName = Path.GetFileNameWithoutExtension(fileName) + ".partial" + Path.GetExtension(fileName);
+				}
 				fileName = EnsureValidFileName(fileName);
-				lock (originalFileCache) {
-					// Assemblies with the same name can be found on several threads at once
-					if (IsSameFile(directoryPath, fileName, peImage, originalFileCache))
-						continue;
+				try {
+					lock (originalFileCache) {
+						// Assemblies with the same name can be found on several threads at once
+						if (IsSameFile(directoryPath, fileName, peImage, originalFileCache))
+							continue;
 
-					fileName = EnsureNoRepeatFileName(directoryPath, fileName);
-					var filePath = Path.Combine(directoryPath, fileName);
-					File.WriteAllBytes(filePath, peImage);
-					count++;
+						fileName = EnsureNoRepeatFileName(directoryPath, fileName);
+						var filePath = Path.Combine(directoryPath, fileName);
+						File.WriteAllBytes(filePath, peImage);
+						count++;
+					}
+				}
+				catch (Exception ex) {
+					// One assembly that can't be saved must not stop the others
+					Logger.Error($"Can't save assembly '{fileName}' at {Formatter.FormatHex(address)}");
+					Logger.Exception(ex);
 				}
 			}
 		});
@@ -144,10 +158,11 @@ sealed unsafe class NormalDumper : DumperBase {
 	}
 
 	[HandleProcessCorruptedStateExceptions]
-	static byte[]? DumpDotNetModule(NativeProcess process, nuint address, ImageLayout imageLayout, out string fileName) {
+	static byte[]? DumpDotNetModule(NativeProcess process, nuint address, ImageLayout imageLayout, out string fileName, out List<(uint Offset, uint Size)> missingRanges) {
 		fileName = string.Empty;
+		missingRanges = new List<(uint Offset, uint Size)>();
 		try {
-			var data = PEImageDumper.Dump(process, address, ref imageLayout);
+			var data = PEImageDumper.Dump(process, address, ref imageLayout, out missingRanges);
 			if (data is null)
 				return null;
 
