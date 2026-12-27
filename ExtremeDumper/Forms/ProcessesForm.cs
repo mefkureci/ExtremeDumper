@@ -85,14 +85,16 @@ partial class ProcessesForm : Form {
 			mnuDumpProcess.Enabled = false;
 			title.Annotations["DUMP"] = "Dumping";
 			Text = title.Compose(true);
-			var path = Path.GetDirectoryName(process.FilePath);
-			if (!mnuFastDump.Checked) {
-				fbdlgDumped.SelectedPath = path + "\\";
+			string path;
+			if (mnuFastDump.Checked) {
+				path = GetFastDumpDirectory(process);
+			}
+			else {
+				fbdlgDumped.SelectedPath = Path.GetDirectoryName(process.FilePath) + "\\";
 				if (fbdlgDumped.ShowDialog() != DialogResult.OK)
 					return;
-				path = fbdlgDumped.SelectedPath;
+				path = Path.Combine(fbdlgDumped.SelectedPath, "Dumps");
 			}
-			path = Path.Combine(path, "Dumps");
 			int count = await Task.Run(() => DumpProcess(process.Id, path));
 			Logger.Info($"{count} images have been dumped to: {path}");
 		}
@@ -199,6 +201,16 @@ partial class ProcessesForm : Form {
 		if (process is DotNetProcessInfo)
 			listViewItem.BackColor = Utils.DotNetColor;
 		return listViewItem;
+	}
+
+	/// <summary>
+	/// Not next to the program: it could read, change or load the dumped files
+	/// </summary>
+	static string GetFastDumpDirectory(ProcessInfo process) {
+		var root = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+		if (string.IsNullOrEmpty(root))
+			root = Path.GetTempPath();
+		return Path.Combine(root, "ExtremeDumper", $"{process.Name}-{DateTime.Now:yyyyMMdd-HHmmss}");
 	}
 
 	int DumpProcess(uint processId, string directoryPath) {

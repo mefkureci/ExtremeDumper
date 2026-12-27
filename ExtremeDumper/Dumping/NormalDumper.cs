@@ -3,6 +3,8 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Threading.Tasks;
 using dnlib.DotNet;
 using dnlib.PE;
@@ -36,6 +38,7 @@ sealed unsafe class NormalDumper : DumperBase {
 
 	public override int DumpProcess(string directoryPath) {
 		int count = 0;
+		var records = new List<object>();
 		var originalFileCache = new ConcurrentDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 		Parallel.ForEach(process.EnumeratePageInfos(), pageInfo => {
 			if (!IsValidPage(pageInfo))
@@ -88,6 +91,14 @@ sealed unsafe class NormalDumper : DumperBase {
 						var filePath = Path.Combine(directoryPath, fileName);
 						File.WriteAllBytes(filePath, peImage);
 						count++;
+						records.Add(new {
+							name = fileName,
+							sha256 = GetSHA256(peImage),
+							size = peImage.Length,
+							address = Formatter.FormatHex(address),
+							layout = imageLayout.ToString(),
+							isComplete = missingRanges.Count == 0
+						});
 					}
 				}
 				catch (Exception ex) {
@@ -98,7 +109,27 @@ sealed unsafe class NormalDumper : DumperBase {
 			}
 		});
 		GC.Collect();
+		WriteRecords(directoryPath, records);
 		return count;
+	}
+
+	/// <summary>
+	/// Tell where every file comes from, so that dumps can be identified and compared later
+	/// </summary>
+	void WriteRecords(string directoryPath, List<object> records) {
+		try {
+			var json = JsonSerializer.Serialize(new { processId = process.Id, time = DateTimeOffset.Now, files = records }, new JsonSerializerOptions { WriteIndented = true });
+			File.WriteAllText(Path.Combine(directoryPath, EnsureNoRepeatFileName(directoryPath, "dump.json")), json);
+		}
+		catch (Exception ex) {
+			Logger.Error("Can't save dump.json");
+			Logger.Exception(ex);
+		}
+	}
+
+	static string GetSHA256(byte[] data) {
+		using var sha256 = SHA256.Create();
+		return BitConverter.ToString(sha256.ComputeHash(data)).Replace("-", string.Empty);
 	}
 
 	static bool IsValidPage(PageInfo pageInfo) {

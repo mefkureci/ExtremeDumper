@@ -10,44 +10,61 @@ EXTERN_C VOID LoadImageStub_Mscorwks();
 PVOID LoadImageOriginal_CLR = NULL;
 EXTERN_C VOID LoadImageStub_CLR();
 
-static INT32 g_index = 0;
+static volatile LONG g_index = -1;
 
-BOOL GetNextFilePath(WCHAR* path) {
-	GetTempPath(MAX_PATH, path);
-	WCHAR buffer1[MAX_PATH] = { 0 };
-	GetModuleFileName(NULL, buffer1, MAX_PATH);
-	PathStripPath(buffer1);
-	PathAppend(path, buffer1);
-	wcscat_s(path, MAX_PATH - wcslen(path), L"_Dumps");
-	CreateDirectory(path, NULL);
-	if (!PathIsDirectory(path))
+// CreateDirectory accepts less than MAX_PATH characters because a file name must still fit in
+#define MAX_DUMP_DIRECTORY (MAX_PATH - 14)
+
+BOOL GetDumpDirectory(WCHAR* path) {
+	WCHAR tempPath[MAX_PATH + 1] = { 0 };
+	DWORD tempLength = GetTempPath(MAX_PATH + 1, tempPath);
+	WCHAR fileName[MAX_PATH] = { 0 };
+	GetModuleFileName(NULL, fileName, MAX_PATH);
+	PathStripPath(fileName);
+
+	int nameLength = MAX_DUMP_DIRECTORY - (int)wcslen(L"_Dumps") - (int)tempLength;
+	if (tempLength == 0 || nameLength <= 0)
 		return FALSE;
-	size_t index = wcslen(path);
-	for (; g_index < MAXINT; g_index++) {
-		WCHAR buffer2[20] = { 0 };
-		_itow_s(g_index, buffer2, 20, 10);
-		PathAppend(path, buffer2);
-		wcscat_s(path, MAX_PATH - wcslen(path), L".dll");
-		if (!PathFileExists(path))
-			return TRUE;
-		PathRemoveFileSpec(path);
+	// The program name is shortened if the path would get too long
+	if (swprintf_s(path, MAX_PATH, L"%s%.*s_Dumps", tempPath, nameLength, fileName) < 0)
+		return FALSE;
+	CreateDirectory(path, NULL);
+	return PathIsDirectory(path);
+}
+
+HANDLE CreateDumpFile(WCHAR* path) {
+	WCHAR directory[MAX_PATH] = { 0 };
+	if (!GetDumpDirectory(directory))
+		return INVALID_HANDLE_VALUE;
+
+	while (TRUE) {
+		LONG index = InterlockedIncrement(&g_index);
+		if (index < 0)
+			return INVALID_HANDLE_VALUE;
+		if (swprintf_s(path, MAX_PATH, L"%s\\%d.dll", directory, index) < 0)
+			return INVALID_HANDLE_VALUE;
+		HANDLE file = CreateFile(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+		// CREATE_NEW: never overwrite a file of another thread, process or run
+		if (file != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_EXISTS)
+			return file;
 	}
-	return FALSE;
 }
 
 VOID DumpCallback(PBYTE peImage, UINT32 size) {
+	DWORD lastError = GetLastError();
 	wprintf_s(L"[LDHK] DumpCallback: peImage=%p size=%X\n", peImage, size);
 	WCHAR path[MAX_PATH] = { 0 };
-	if (!GetNextFilePath(path))
-		return;
-	FILE* file = NULL;
-	if (_wfopen_s(&file, path, L"wb+") != 0 || file == NULL)
-		return;
-	if (fwrite(peImage, 1, size, file) != size)
-		return;
-	fflush(file);
-	fclose(file);
-	wprintf_s(L"[LDHK] DumpCallback: Saved to %s\n", path);
+	HANDLE file = CreateDumpFile(path);
+	if (file == INVALID_HANDLE_VALUE) {
+		wprintf_s(L"[LDHK] DumpCallback: Can't create a dump file, error=%u\n", GetLastError());
+	}
+	else {
+		DWORD written = 0;
+		BOOL b = WriteFile(file, peImage, size, &written, NULL) && written == size;
+		CloseHandle(file);
+		wprintf_s(b ? L"[LDHK] DumpCallback: Saved to %s\n" : L"[LDHK] DumpCallback: Incomplete file %s\n", path);
+	}
+	SetLastError(lastError);
 }
 
 PVOID FindBytes(PVOID startAddress, UINT32 size, PVOID pattern, UINT32 patternSize) {
@@ -121,7 +138,12 @@ HRESULT WINAPI LoaderHookCreateProcess(_In_ PCWSTR applicationName, _Inout_opt_ 
 	GetCurrentModuleHandle(&hLoaderHook);
 	GetModuleFileNameA(hLoaderHook, dllPath, MAX_PATH);
 
-	BOOL b = DetourCreateProcessWithDll(applicationName, commandLine, NULL, NULL, TRUE, CREATE_NEW_CONSOLE, NULL, currentDirectory, &startupInfo, &processInformation, dllPath, NULL);
+	// The program can be hostile, it must not inherit handles of ExtremeDumper
+	BOOL b = DetourCreateProcessWithDll(applicationName, commandLine, NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, currentDirectory, &startupInfo, &processInformation, dllPath, NULL);
+	if (b) {
+		CloseHandle(processInformation.hThread);
+		CloseHandle(processInformation.hProcess);
+	}
 	return b ? S_OK : E_FAIL;
 }
 
