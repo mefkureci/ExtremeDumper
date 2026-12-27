@@ -495,6 +495,51 @@ try {
     "list after $elapsed ms, wait: $outcome"
   }
 
+  Check 'fast dump: own folder with a hash list' {
+    $root = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ExtremeDumper'
+    Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+    $type = Get-DumperType 'Forms.ProcessesForm'
+    $script:form = $type.GetConstructors($flags)[0].Invoke(@())
+    $script:listView = $type.GetField('lvwProcesses', $flags).GetValue($script:form)
+    $script:dumpItem = $type.GetField('mnuDumpProcess', $flags).GetValue($script:form)
+    $type.GetField('mnuFastDump', $flags).GetValue($script:form).Checked = $true
+    $script:click = $type.GetMethod('mnuDumpProcess_Click', $flags)
+    $script:state = 'start'
+    $script:ticks = 0
+    $timer = New-Object Windows.Forms.Timer
+    $timer.Interval = 500
+    $timer.add_Tick({
+      $script:ticks++
+      if ($script:state -eq 'start') {
+        $script:state = 'not listed'
+        foreach ($item in $script:listView.Items) {
+          if ($item.SubItems[1].Text -eq "$($target.Id)") {
+            $item.Selected = $true
+            $script:state = 'dumping'
+            [void]$script:click.Invoke($script:form, @($null, [EventArgs]::Empty))
+            break
+          }
+        }
+      }
+      elseif ($script:dumpItem.Enabled -or $script:ticks -gt 60) { $this.Stop(); $script:form.Close() }
+    })
+    $timer.Start()
+    [Windows.Forms.Application]::Run($script:form)
+    if ($script:state -ne 'dumping') { throw $script:state }
+    if (Test-Path "$work\Dumps") { throw 'the dump was saved next to the program' }
+    $folders = @(Get-ChildItem $root)
+    if ($folders.Count -ne 1 -or $folders[0].Name -notlike 'TestChannel*') { throw "folders: $folders" }
+    Assert-Dump "$($folders[0].FullName)\TestChannel.exe" 'TestChannel'
+    $json = Get-Content "$($folders[0].FullName)\dump.json" -Raw | ConvertFrom-Json
+    $files = @(Get-ChildItem $folders[0].FullName | Where-Object { $_.Name -ne 'dump.json' })
+    if (@($json.files).Count -ne $files.Count) { throw "$(@($json.files).Count) entries for $($files.Count) files" }
+    foreach ($f in $files) {
+      $entry = @($json.files | Where-Object { $_.name -eq $f.Name })
+      if ($entry.Count -ne 1 -or $entry[0].sha256 -ne (Get-FileHash $f.FullName).Hash) { throw "$($f.Name): wrong entry" }
+    }
+    "$($folders[0].Name), $($files.Count) files"
+  }
+
   # Last, because it left the shared connection unusable before requests were locked
   Check 'shared channel: parallel requests' {
     $worker = {

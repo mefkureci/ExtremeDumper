@@ -59,6 +59,16 @@ jobs:
     - name: Test AntiAntiDump injection (net10)
       shell: pwsh
       run: .\.github\scripts\test-antiantidump.ps1 bin\Release\net10.0-windows\ExtremeDumper.dll
+    - name: Test LoaderHook (x64)
+      if: success() || failure()
+      timeout-minutes: 3
+      shell: powershell
+      run: .\.github\scripts\test-loaderhook.ps1 ExtremeDumper.LoaderHook\bin\x64\Release\ExtremeDumper.LoaderHook.dll
+    - name: Test LoaderHook (x86)
+      if: success() || failure()
+      timeout-minutes: 3
+      shell: cmd
+      run: C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github\scripts\test-loaderhook.ps1 ExtremeDumper.LoaderHook\bin\Win32\Release\ExtremeDumper.LoaderHook.dll
     - name: Test dumping (net472)
       if: success() || failure()
       timeout-minutes: 2
