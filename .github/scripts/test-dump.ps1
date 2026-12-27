@@ -188,13 +188,13 @@ public static class Broken {
       Build(dir);
       return 0;
     }
-    using (StreamWriter list = new StreamWriter(Path.Combine(dir, "addresses.tmp"))) {
-      foreach (string line in File.ReadAllLines(Path.Combine(dir, "images.txt"))) {
+    using (StreamWriter list = new StreamWriter(Path.Combine(dir, args[2] + ".tmp"))) {
+      foreach (string line in File.ReadAllLines(Path.Combine(dir, args[2] + ".txt"))) {
         string[] p = line.Split('|');
         list.WriteLine(p[0] + "|" + Load(Path.Combine(dir, p[0] + ".bin"), int.Parse(p[1])).ToInt64());
       }
     }
-    File.Move(Path.Combine(dir, "addresses.tmp"), Path.Combine(dir, "addresses.txt"));
+    File.Move(Path.Combine(dir, args[2] + ".tmp"), Path.Combine(dir, args[2] + "-addresses.txt"));
     Thread.Sleep(120000);
     return 0;
   }
@@ -213,10 +213,9 @@ public static class Broken {
   }
 
   static void Build(string dir) {
+    File.Copy(Path.Combine(dir, "TestLong.dll"), Path.Combine(dir, "TestLong.bin"));
+    File.WriteAllText(Path.Combine(dir, "long.txt"), "TestLong|0");
     using (StreamWriter list = new StreamWriter(Path.Combine(dir, "images.txt"))) {
-      File.Copy(Path.Combine(dir, "TestLong.dll"), Path.Combine(dir, "TestLong.bin"));
-      list.WriteLine("TestLong|0");
-
       // One page in the middle can't be read. It only holds resource data, so the metadata stays intact.
       byte[] pe = Map(File.ReadAllBytes(Path.Combine(dir, "TestGuard.dll")), 0);
       int guard = 0x1000;
@@ -285,11 +284,37 @@ $module.Dispose()
 & "$work\Broken.exe" build $work
 if ($LASTEXITCODE) { throw 'The broken images could not be built' }
 
-$target = Start-Process "$work\Broken.exe" -ArgumentList 'run', "`"$work`"" -PassThru
+function Start-Broken([string]$List) {
+  $process = Start-Process "$work\Broken.exe" -ArgumentList 'run', "`"$work`"", $List -PassThru
+  for ($i = 0; $i -lt 40 -and -not (Test-Path "$work\$List-addresses.txt"); $i++) { Start-Sleep -Milliseconds 500 }
+  $process
+}
+
+# In its own process: this one used to stop the dump of everything else
+$target = Start-Broken 'long'
 try {
-  for ($i = 0; $i -lt 40 -and -not (Test-Path "$work\addresses.txt"); $i++) { Start-Sleep -Milliseconds 500 }
+  $id = [uint32]$target.Id
+  $all = "$work\long"
+  New-Item -ItemType Directory $all | Out-Null
+  Check 'long name: dump process completes' {
+    $dumper = $create.Invoke($null, @($id, [Enum]::Parse($dumperType, 'Normal')))
+    try { "$($dumper.DumpProcess($all)) files" } finally { $dumper.Dispose() }
+  }
+  Check 'long name: 300 character assembly name' {
+    $files = @(Get-ChildItem $all -Filter 'LLLL*')
+    if ($files.Count -ne 1) { throw "$($files.Count) files" }
+    Assert-Dump $files[0].FullName $longName
+  }
+  Check 'long name: the other assemblies are saved' { Assert-Dump "$all\Broken.exe" 'Broken' }
+}
+finally {
+  Stop-Process -Id $target.Id -Force -ErrorAction SilentlyContinue
+}
+
+$target = Start-Broken 'images'
+try {
   $addresses = @{}
-  foreach ($line in Get-Content "$work\addresses.txt") { $p = $line.Split('|'); $addresses[$p[0]] = [UIntPtr][uint64]$p[1] }
+  foreach ($line in Get-Content "$work\images-addresses.txt") { $p = $line.Split('|'); $addresses[$p[0]] = [UIntPtr][uint64]$p[1] }
   $id = [uint32]$target.Id
   $all = "$work\broken"
   New-Item -ItemType Directory $all | Out-Null
@@ -297,11 +322,6 @@ try {
   Check 'broken images: dump process completes' {
     $dumper = $create.Invoke($null, @($id, [Enum]::Parse($dumperType, 'Normal')))
     try { "$($dumper.DumpProcess($all)) files" } finally { $dumper.Dispose() }
-  }
-  Check 'broken images: 300 character assembly name' {
-    $files = @(Get-ChildItem $all -Filter 'LLLL*')
-    if ($files.Count -ne 1) { throw "$($files.Count) files" }
-    Assert-Dump $files[0].FullName $longName
   }
   Check 'broken images: guard page is reported as .partial' {
     Assert-Dump "$all\TestGuard.partial.dll" 'TestGuard'
@@ -314,13 +334,14 @@ try {
     $size = (Get-Item "$all\TestRaw.dll").Length
     if ($size -gt 1MB) { throw "$size bytes" }
   }
-  foreach ($name in 'TestGuard', 'TestExtra', 'TestRaw') {
-    Check "broken images: single module $name" {
-      $path = "$work\single-$name.dll"
+  # Not $name: Check has a parameter with that name
+  foreach ($broken in 'TestGuard', 'TestExtra', 'TestRaw') {
+    Check "broken images: single module $broken" {
+      $path = "$work\single-$broken.dll"
       $dumper = $create.Invoke($null, @($id, [Enum]::Parse($dumperType, 'Normal')))
-      try { if (-not $dumper.DumpModule($addresses[$name], $memoryLayout, $path)) { throw 'DumpModule returned false' } }
+      try { if (-not $dumper.DumpModule($addresses[$broken], $memoryLayout, $path)) { throw 'DumpModule returned false' } }
       finally { $dumper.Dispose() }
-      Assert-Dump $path $name
+      Assert-Dump $path $broken
     }
   }
 }
