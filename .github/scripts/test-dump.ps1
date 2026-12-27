@@ -670,4 +670,65 @@ try {
 finally {
   Stop-Process -Id $target.Id -Force -ErrorAction SilentlyContinue
 }
+# A long-lived CoreCLR (.NET 8) process: AntiAntiDump doesn't support it yet and must say so clearly, twice
+$coreOk = $true
+$coreProj = "$work\core"
+New-Item -ItemType Directory $coreProj -Force | Out-Null
+Set-Content "$coreProj\core.csproj" '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><AssemblyName>CoreTarget</AssemblyName><Nullable>disable</Nullable><ImplicitUsings>disable</ImplicitUsings></PropertyGroup></Project>'
+Set-Content "$coreProj\Program.cs" 'class P { static void Main(string[] a) { System.IO.File.WriteAllText(a[0], "ready"); System.Threading.Thread.Sleep(120000); } }'
+$buildLog = & dotnet build "$coreProj\core.csproj" -c Release -o "$coreProj\out" 2>&1
+if ($LASTEXITCODE -ne 0) {
+  $coreOk = $false
+  $script:failed++
+  Write-Host "FAIL CoreCLR target build : $($buildLog | Select-Object -Last 1)"
+}
+if ($coreOk) {
+  $coreTarget = Start-Process "$coreProj\out\CoreTarget.exe" -ArgumentList "$coreProj\core-ready.txt" -PassThru
+  try {
+    for ($i = 0; $i -lt 40 -and -not (Test-Path "$coreProj\core-ready.txt"); $i++) { Start-Sleep -Milliseconds 500 }
+    if (-not (Test-Path "$coreProj\core-ready.txt")) { throw 'the CoreCLR target did not start' }
+    $coreId = [uint32]$coreTarget.Id
+    $mgr = Get-DumperType 'AntiAntiDump.SharedAADClientManager'
+    $getClients = $mgr.GetMethod('GetAADClients', $flags, $null, [Type[]]@([uint32]), $null)
+    function Invoke-GetClients([uint32]$id) {
+      try { return @{ ok = $true; count = @($getClients.Invoke($null, @($id))).Count } }
+      catch { return @{ ok = $false; message = $_.Exception.GetBaseException().Message } }
+    }
+    $processInfo = (Get-DumperType 'Diagnostics.DefaultProcessesProvider').GetMethod('GetProcessInfo', $flags).Invoke($null, @($coreId))
+    Check 'CoreCLR target: detected as CoreCLR' {
+      $isCore = $processInfo.GetType().GetProperty('HasCoreCLR').GetValue($processInfo)
+      if (-not $isCore) { throw 'HasCoreCLR is false, the target is not a CoreCLR process' }
+    }
+    Check 'CoreCLR AntiAntiDump: first attempt fails with a clear message' {
+      $r = Invoke-GetClients $coreId
+      if ($r.ok) { throw "returned $($r.count) clients instead of failing" }
+      if ($r.message -notmatch 'CoreCLR|Core|not support') { throw "unclear message: $($r.message)" }
+      $r.message
+    }
+    Check 'CoreCLR AntiAntiDump: second attempt fails the same way' {
+      $r = Invoke-GetClients $coreId
+      if ($r.ok) { throw "returned $($r.count) clients instead of failing" }
+      if ($r.message -match 'Sequence contains no elements') { throw 'cached an empty client list and crashed on First()' }
+      if ($r.message -notmatch 'CoreCLR|Core|not support') { throw "unclear message: $($r.message)" }
+      $r.message
+    }
+  }
+  finally {
+    Stop-Process -Id $coreTarget.Id -Force -ErrorAction SilentlyContinue
+  }
+}
+
+$utils = Get-DumperType 'Forms.Utils'
+$canReveal = $utils.GetMethod('CanRevealInExplorer', $flags)
+Check 'goto location: empty, InMemory and missing paths are not opened' {
+  if ($null -eq $canReveal) { throw 'Utils.CanRevealInExplorer does not exist' }
+  if ($canReveal.Invoke($null, @([object]''))) { throw 'empty path accepted' }
+  if ($canReveal.Invoke($null, @([object]'InMemory'))) { throw 'InMemory accepted' }
+  if ($canReveal.Invoke($null, @([object]"$work\does-not-exist.dll"))) { throw 'missing file accepted' }
+}
+Check 'goto location: an existing file is opened' {
+  if ($null -eq $canReveal) { throw 'Utils.CanRevealInExplorer does not exist' }
+  if (-not $canReveal.Invoke($null, @([object]"$work\TestSmall.dll"))) { throw 'existing file rejected' }
+}
+
 if ($script:failed) { throw "$script:failed checks failed" }
