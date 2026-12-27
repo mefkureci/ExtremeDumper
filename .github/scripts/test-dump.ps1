@@ -348,4 +348,171 @@ try {
 finally {
   Stop-Process -Id $target.Id -Force -ErrorAction SilentlyContinue
 }
+# AntiAntiDump: one process, several requests at the same time
+@'
+using System;
+using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Threading;
+public static class Channel {
+  static void Main(string[] args) {
+    Assembly.LoadFrom(Path.Combine(args[0], "TestNoUs.dll")).GetType("NoUsType").GetMethod("Value").Invoke(null, null);
+    File.WriteAllText(Path.Combine(args[0], "channel-ready.txt"), "ready");
+    Thread.Sleep(120000);
+    Never();
+  }
+  [MethodImpl(MethodImplOptions.NoInlining)]
+  static void Never() { Console.WriteLine("never"); }
+}
+'@ | Set-Content "$work\channel.cs"
+& $csc /nologo /platform:$platform /out:"$work\TestChannel.exe" "$work\channel.cs"
+'public class NoUsType { public static int Value() { return 4; } }' | Set-Content "$work\nous.cs"
+& $csc /nologo /target:library /out:"$work\nous-tmp.dll" "$work\nous.cs"
+# dnlib leaves the #US stream out when there are no string literals
+$module = $dnlibLoad.Invoke($null, @([IO.File]::ReadAllBytes("$work\nous-tmp.dll"), $null))
+$module.Assembly.Name = [Activator]::CreateInstance($dnlib.GetType('dnlib.DotNet.UTF8String', $true), @([string]'TestNoUs'))
+$module.Write("$work\TestNoUs.dll")
+$module.Dispose()
+
+function Start-Background([scriptblock]$Script, [object[]]$Arguments) {
+  $ps = [PowerShell]::Create()
+  [void]$ps.AddScript($Script.ToString())
+  foreach ($a in $Arguments) { [void]$ps.AddArgument($a) }
+  @{ PowerShell = $ps; Result = $ps.BeginInvoke() }
+}
+function Wait-Background($Task, [int]$Milliseconds) {
+  if (-not $Task.Result.AsyncWaitHandle.WaitOne($Milliseconds)) { throw "no answer in $Milliseconds ms" }
+  $Task.PowerShell.EndInvoke($Task.Result)
+}
+function Get-Streams([string]$Path) {
+  $module = $dnlibLoad.Invoke($null, @([IO.File]::ReadAllBytes($Path), $null))
+  $names = @($module.Metadata.MetadataHeader.StreamHeaders | ForEach-Object { $_.Name })
+  $module.Dispose()
+  $names -join ' '
+}
+# Closes the first dialog of this process and tells what was captured before it was closed
+$closeDialog = {
+  param($id, $folder)
+  $type = Add-Type -PassThru -Name "Dialog$PID" -Namespace EdTest -MemberDefinition @"
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern System.IntPtr FindWindowEx(System.IntPtr parent, System.IntPtr after, string cls, string title);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr window, out uint id);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr window, uint message, System.IntPtr w, System.IntPtr l);
+"@
+  for ($i = 0; $i -lt 100; $i++) {
+    $window = [IntPtr]::Zero
+    while (($window = $type::FindWindowEx([IntPtr]::Zero, $window, '#32770', $null)) -ne [IntPtr]::Zero) {
+      $owner = [uint32]0
+      [void]$type::GetWindowThreadProcessId($window, [ref]$owner)
+      if ($owner -ne $id) { continue }
+      Start-Sleep 1
+      $files = @(Get-ChildItem $folder -File -Recurse -ErrorAction SilentlyContinue)
+      [void]$type::PostMessage($window, 0x111, [IntPtr]2, [IntPtr]::Zero)
+      return "dialog, $($files.Count) files"
+    }
+    Start-Sleep -Milliseconds 200
+  }
+  'no dialog'
+}
+
+$target = Start-Process "$work\TestChannel.exe" -ArgumentList "`"$work`"" -PassThru
+try {
+  for ($i = 0; $i -lt 40 -and -not (Test-Path "$work\channel-ready.txt"); $i++) { Start-Sleep -Milliseconds 500 }
+  $id = [uint32]$target.Id
+  $enumerateClients = (Get-DumperType 'AntiAntiDump.AADExtensions').GetMethod('EnumerateAADClients', $flags)
+  $client = @($enumerateClients.Invoke($null, @($id)))[0]
+  $modules = $null
+  [void]$client.GetModules([ref]$modules)
+  $count = @($modules).Count
+
+  Check 'missing #US stream: dump has only existing streams' {
+    $original = Get-Streams "$work\TestNoUs.dll"
+    if ($original -match '#US') { throw "The test file has a #US stream: $original" }
+    $info = @($modules | Where-Object { $_.AssemblyName -eq 'TestNoUs' })[0]
+    $pe = $null
+    if (-not $client.GetPEInfo($info, [ref]$pe)) { throw 'GetPEInfo failed' }
+    $path = "$work\nous-dump.dll"
+    $dumper = $create.Invoke($null, @($id, [Enum]::Parse($dumperType, 'AntiAntiDump')))
+    try { if (-not $dumper.DumpModule([UIntPtr]$pe.LoadedLayout.ImageBase, $memoryLayout, $path)) { throw 'DumpModule returned false' } }
+    finally { $dumper.Dispose() }
+    $dumped = Get-Streams $path
+    if ($dumped -ne $original) { throw "original: $original, dump: $dumped" }
+    Assert-Dump $path 'TestNoUs'
+    $dumped
+  }
+
+  $formType = Get-DumperType 'Forms.ModulesForm'
+  Check 'hit dump: captured before the save dialog' {
+    $folder = Join-Path ([IO.Path]::GetTempPath()) 'ExtremeDumper'
+    Remove-Item $folder -Recurse -Force -ErrorAction SilentlyContinue
+    $info = (Get-DumperType 'Diagnostics.DefaultProcessesProvider').GetMethod('GetProcessInfo', $flags).Invoke($null, @($id))
+    $box = [Activator]::CreateInstance([Runtime.CompilerServices.StrongBox`1].MakeGenericType($dumperType))
+    $script:form = $formType.GetConstructors($flags)[0].Invoke(@($info, $box))
+    $script:hitBase = [UIntPtr][uint64](Get-Process -Id $target.Id).MainModule.BaseAddress.ToInt64()
+    $script:hitDump = $formType.GetMethod('DumpAfterHit', $flags)
+    $closer = Start-Background $closeDialog @([uint32]$PID, $folder)
+    $script:closerResult = $closer.Result
+    $script:hitStarted = $false
+    $timer = New-Object Windows.Forms.Timer
+    $timer.Interval = 500
+    $timer.add_Tick({
+      if (-not $script:hitStarted) {
+        $script:hitStarted = $true
+        [void]$script:hitDump.Invoke($script:form, @($script:hitBase))
+      }
+      elseif ($script:closerResult.IsCompleted) { $this.Stop(); $script:form.Close() }
+    })
+    $timer.Start()
+    [Windows.Forms.Application]::Run($script:form)
+    $seen = "$(Wait-Background $closer 5000)"
+    if ($seen -ne 'dialog, 1 files') { throw $seen }
+    $files = @(Get-ChildItem $folder -File -Recurse)
+    if ($files.Count -ne 1) { throw "cancelling the dialog left $($files.Count) files" }
+    $copy = "$work\captured.exe"
+    Copy-Item $files[0].FullName $copy
+    Assert-Dump $copy 'TestChannel'
+    "$seen, kept after cancel: $($files[0].Name)"
+  }
+
+  Check 'shared channel: parallel requests' {
+    $worker = {
+      param($client, $count)
+      for ($i = 0; $i -lt 150; $i++) {
+        $modules = $null
+        if (-not $client.GetModules([ref]$modules)) { return "request $i failed" }
+        if (@($modules).Count -ne $count) { return "request $i returned $(@($modules).Count) of $count modules" }
+      }
+      'ok'
+    }
+    $tasks = @(1..4 | ForEach-Object { Start-Background $worker @($client, $count) })
+    foreach ($task in $tasks) { $r = "$(Wait-Background $task 20000)"; if ($r -ne 'ok') { throw $r } }
+    '4 x 150 requests'
+  }
+
+  Check 'module list while a hit-trigger is waiting' {
+    # A new connection if the check above broke the shared one
+    $client = @($enumerateClients.Invoke($null, @($id)))[0]
+    $base = [UIntPtr][uint64](Get-Process -Id $target.Id).MainModule.BaseAddress.ToInt64()
+    $never = @((Get-DumperType 'Diagnostics.JitAnalyzer').GetMethod('EnumerateMethods', $flags).Invoke($null, @($id, $base))) | Where-Object { $_.Name -eq 'Never' }
+    $p = [Activator]::CreateInstance($client.GetType().Assembly.GetType('ExtremeDumper.AntiAntiDump.Handlers.WaitForJitHitParameters'))
+    $p.Module = @($modules | Where-Object { $_.AssemblyName -eq 'TestChannel' })[0]
+    $p.MethodToken = $never.MetadataToken
+    $p.TimeoutMs = 8000
+    # Same connection as JitMethodsForm
+    $getWaitClients = (Get-DumperType 'AntiAntiDump.SharedAADClientManager').GetMethod('GetWaitClients', $flags)
+    $waitClient = if ($getWaitClients) { @($getWaitClients.Invoke($null, @($id)))[0] | Select-Object -First 1 } else { $client }
+    $wait = Start-Background { param($client, $p) $r = $null; if ($client.WaitForJitHit($p, [ref]$r)) { "outcome $($r.Outcome)" } else { 'failed' } } @($waitClient, $p)
+    Start-Sleep 1
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $list = Start-Background { param($client) $m = $null; if ($client.GetModules([ref]$m)) { @($m).Count } else { 'failed' } } @($client)
+    $r = "$(Wait-Background $list 20000)"
+    $elapsed = $watch.ElapsedMilliseconds
+    $outcome = "$(Wait-Background $wait 20000)"
+    if ($elapsed -gt 4000 -or [int]$r -lt $count -or $outcome -ne 'outcome 1') { throw "list: $r of $count after $elapsed ms, wait: $outcome (1 = timeout, expected)" }
+    "list after $elapsed ms, wait: $outcome"
+  }
+}
+finally {
+  Stop-Process -Id $target.Id -Force -ErrorAction SilentlyContinue
+}
 if ($script:failed) { throw "$script:failed checks failed" }
