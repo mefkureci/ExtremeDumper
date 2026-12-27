@@ -1,3 +1,5 @@
+> ⚠️ **Status note (fork):** this document describes planned/experimental components. `BatchDumper`, `ObfuscationAnalyzer` and `RuntimeAnalyzer` are not wired into the UI, and some libraries and capabilities listed below (Mono.Cecil, SecureMemory, EasyHook, AsmResolver, Iced, .NET Core injection) are **not** part of the current build. For what is actually implemented and tested, see `README.md` and `docs/tutorials/`.
+
 # ExtremeDumper - Güncellenmiş Özellikler
 
 ## Yeni Yetenekler

@@ -49,6 +49,11 @@ sealed class EmptySerializable : ISerializable {
 /// <para>Should only called by <see cref="ISerializable"/> implement. Other classes should always call methods in <see cref="ISerializable"/> interface.</para>
 /// </remarks>
 static class Serializer {
+	// The server runs inside the (possibly hostile) target process, so lengths it sends are untrusted:
+	// bound them before allocating. A malformed or malicious length must fail the read, not exhaust memory.
+	const int MaxByteCount = 0x10000000; // 256 MB
+	const int MaxElementCount = 0x4000000;
+
 	public static bool WriteBoolean(Stream destination, bool value) {
 		byte[] buffer = new byte[] { value ? (byte)1 : (byte)0 };
 		return destination.WriteBuffer(buffer);
@@ -169,6 +174,9 @@ static class Serializer {
 		if (!ReadInt32(source, out int length))
 			return false;
 
+		if (length < 0 || length > MaxByteCount)
+			return false;
+
 		value = new byte[length];
 		return source.ReadBuffer(value);
 	}
@@ -189,6 +197,9 @@ static class Serializer {
 	public static bool ReadInt32Array(Stream source, out int[] array) {
 		array = Array2.Empty<int>();
 		if (!ReadInt32(source, out int length))
+			return false;
+
+		if (length < 0 || length > MaxElementCount)
 			return false;
 
 		array = new int[length];
@@ -217,6 +228,9 @@ static class Serializer {
 		if (!ReadInt32(source, out int length))
 			return false;
 
+		if (length < 0 || length > MaxElementCount)
+			return false;
+
 		array = new uint[length];
 		for (int i = 0; i < length; i++) {
 			if (!ReadUInt32(source, out array[i]))
@@ -241,6 +255,9 @@ static class Serializer {
 	public static bool ReadInt64Array(Stream source, out long[] array) {
 		array = Array2.Empty<long>();
 		if (!ReadInt32(source, out int length))
+			return false;
+
+		if (length < 0 || length > MaxElementCount)
 			return false;
 
 		array = new long[length];
@@ -269,6 +286,9 @@ static class Serializer {
 		if (!ReadInt32(source, out int length))
 			return false;
 
+		if (length < 0 || length > MaxElementCount)
+			return false;
+
 		array = new ulong[length];
 		for (int i = 0; i < length; i++) {
 			if (!ReadUInt64(source, out array[i]))
@@ -293,6 +313,9 @@ static class Serializer {
 	public static bool ReadStringArray(Stream source, out string[] array) {
 		array = Array2.Empty<string>();
 		if (!ReadInt32(source, out int length))
+			return false;
+
+		if (length < 0 || length > MaxElementCount)
 			return false;
 
 		array = new string[length];
