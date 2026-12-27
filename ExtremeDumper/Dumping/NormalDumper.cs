@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -39,6 +40,8 @@ sealed unsafe class NormalDumper : DumperBase {
 	public override int DumpProcess(string directoryPath) {
 		int count = 0;
 		var records = new List<object>();
+		var foundImages = new ConcurrentBag<(ulong Start, ulong End)>();
+		var foundMetadata = new ConcurrentBag<(nuint Region, int RegionSize, int Offset)>();
 		var originalFileCache = new ConcurrentDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
 		Parallel.ForEach(process.EnumeratePageInfos(), pageInfo => {
 			if (!IsValidPage(pageInfo))
@@ -50,6 +53,8 @@ sealed unsafe class NormalDumper : DumperBase {
 
 			for (int i = 0; i < page.Length - 0x200; i++) {
 				fixed (byte* p = page) {
+					if ((i & 3) == 0 && *(uint*)(p + i) == PEHeaderRebuilder.MetadataSignature && *(uint*)(p + i + 12) is > 0 and <= 255)
+						foundMetadata.Add(((nuint)pageInfo.Address, page.Length, i));
 					if (!MaybePEImage(p + i, page.Length - i))
 						continue;
 				}
@@ -66,51 +71,86 @@ sealed unsafe class NormalDumper : DumperBase {
 				if (peImage is null)
 					continue;
 
-				try {
-					if (BuiltInAssemblyHelper.IsBuiltInAssembly(peImage))
-						continue;
-				}
-				catch {
-					continue;
-				}
-
-				Logger.Info($"Found assembly '{fileName}' at {Formatter.FormatHex(address)} and image layout is {imageLayout}");
-
-				if (missingRanges.Count != 0) {
-					Logger.Warning($"Assembly '{fileName}' is incomplete, unreadable memory was filled with zeros: {PEImageDumper.FormatRanges(address, missingRanges)}");
-					fileName = Path.GetFileNameWithoutExtension(fileName) + ".partial" + Path.GetExtension(fileName);
-				}
-				fileName = EnsureValidFileName(fileName);
-				try {
-					lock (originalFileCache) {
-						// Assemblies with the same name can be found on several threads at once
-						if (IsSameFile(directoryPath, fileName, peImage, originalFileCache))
-							continue;
-
-						fileName = EnsureNoRepeatFileName(directoryPath, fileName);
-						var filePath = Path.Combine(directoryPath, fileName);
-						File.WriteAllBytes(filePath, peImage);
-						count++;
-						records.Add(new {
-							name = fileName,
-							sha256 = GetSHA256(peImage),
-							size = peImage.Length,
-							address = Formatter.FormatHex(address),
-							layout = imageLayout.ToString(),
-							isComplete = missingRanges.Count == 0
-						});
-					}
-				}
-				catch (Exception ex) {
-					// One assembly that can't be saved must not stop the others
-					Logger.Error($"Can't save assembly '{fileName}' at {Formatter.FormatHex(address)}");
-					Logger.Exception(ex);
-				}
+				foundImages.Add(GetImageRange(address, peImage, imageLayout));
+				Save(address, peImage, fileName, imageLayout, missingRanges, null);
 			}
 		});
+
+		// Metadata outside of all found images belongs to an image without a usable PE header
+		foreach (var (regionAddress, regionSize, offset) in foundMetadata.OrderBy(t => (ulong)t.Region + (uint)t.Offset)) {
+			ulong metadataAddress = (ulong)regionAddress + (uint)offset;
+			if (foundImages.Any(t => t.Start <= metadataAddress && metadataAddress < t.End))
+				continue;
+			var region = new byte[regionSize];
+			if (!process.TryReadBytes((void*)regionAddress, region))
+				continue;
+
+			foreach (var (address, imageLayout, corOffset, corRVA) in PEHeaderRebuilder.FindImages(regionAddress, region, offset)) {
+				var header = PEHeaderRebuilder.GetHeader(process, address, imageLayout, corOffset, corRVA, out var repaired);
+				if (header is null)
+					continue;
+				var peImage = DumpDotNetModule(process, address, imageLayout, out var fileName, out var missingRanges, header);
+				if (peImage is null)
+					continue;
+
+				foundImages.Add(GetImageRange(address, peImage, imageLayout));
+				Save(address, peImage, fileName, imageLayout, missingRanges, repaired);
+				break;
+			}
+		}
 		GC.Collect();
 		WriteRecords(directoryPath, records);
 		return count;
+
+		void Save(nuint address, byte[] peImage, string fileName, ImageLayout imageLayout, List<(uint Offset, uint Size)> missingRanges, string? repaired) {
+			try {
+				if (BuiltInAssemblyHelper.IsBuiltInAssembly(peImage))
+					return;
+			}
+			catch {
+				return;
+			}
+
+			Logger.Info($"Found assembly '{fileName}' at {Formatter.FormatHex(address)} and image layout is {imageLayout}");
+			if (repaired is not null)
+				Logger.Warning($"The PE header of '{fileName}' was damaged and has been repaired: {repaired}");
+
+			if (missingRanges.Count != 0) {
+				Logger.Warning($"Assembly '{fileName}' is incomplete, unreadable memory was filled with zeros: {PEImageDumper.FormatRanges(address, missingRanges)}");
+				fileName = Path.GetFileNameWithoutExtension(fileName) + ".partial" + Path.GetExtension(fileName);
+			}
+			fileName = EnsureValidFileName(fileName);
+			try {
+				lock (originalFileCache) {
+					// Assemblies with the same name can be found on several threads at once
+					if (IsSameFile(directoryPath, fileName, peImage, originalFileCache))
+						return;
+
+					fileName = EnsureNoRepeatFileName(directoryPath, fileName);
+					var filePath = Path.Combine(directoryPath, fileName);
+					File.WriteAllBytes(filePath, peImage);
+					count++;
+					records.Add(new {
+						name = fileName,
+						sha256 = GetSHA256(peImage),
+						size = peImage.Length,
+						address = Formatter.FormatHex(address),
+						layout = imageLayout.ToString(),
+						isComplete = missingRanges.Count == 0,
+						repaired
+					});
+				}
+			}
+			catch (Exception ex) {
+				// One assembly that can't be saved must not stop the others
+				Logger.Error($"Can't save assembly '{fileName}' at {Formatter.FormatHex(address)}");
+				Logger.Exception(ex);
+			}
+		}
+	}
+
+	static (ulong Start, ulong End) GetImageRange(nuint address, byte[] peImage, ImageLayout imageLayout) {
+		return (address, (ulong)address + PEImageDumper.GetImageSize(peImage, imageLayout));
 	}
 
 	/// <summary>
@@ -189,11 +229,11 @@ sealed unsafe class NormalDumper : DumperBase {
 	}
 
 	[HandleProcessCorruptedStateExceptions]
-	static byte[]? DumpDotNetModule(NativeProcess process, nuint address, ImageLayout imageLayout, out string fileName, out List<(uint Offset, uint Size)> missingRanges) {
+	static byte[]? DumpDotNetModule(NativeProcess process, nuint address, ImageLayout imageLayout, out string fileName, out List<(uint Offset, uint Size)> missingRanges, byte[]? newHeader = null) {
 		fileName = string.Empty;
 		missingRanges = new List<(uint Offset, uint Size)>();
 		try {
-			var data = PEImageDumper.Dump(process, address, ref imageLayout, out missingRanges);
+			var data = PEImageDumper.Dump(process, address, ref imageLayout, out missingRanges, newHeader);
 			if (data is null)
 				return null;
 

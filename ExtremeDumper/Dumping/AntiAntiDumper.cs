@@ -8,6 +8,7 @@ using dnlib.DotNet;
 using dnlib.IO;
 using dnlib.PE;
 using ExtremeDumper.AntiAntiDump;
+using ExtremeDumper.Logging;
 
 namespace ExtremeDumper.Dumping;
 
@@ -79,7 +80,8 @@ sealed class AntiAntiDumper : DumperBase {
 			throw new InvalidOperationException("Can't find the PEImageLayout where the metadata is located");
 
 		moduleHandle = (nuint)imageLayout.ImageBase;
-		var data = DumpModule(process.Id, moduleHandle, peInfo.InMemory);
+		var newHeader = GetNewHeader(metadataInfo, imageLayout, peInfo.InMemory, out var repaired);
+		var data = DumpModule(process.Id, moduleHandle, peInfo.InMemory, newHeader);
 		if (data is null)
 			throw new InvalidOperationException("Can't dump module");
 
@@ -88,9 +90,81 @@ sealed class AntiAntiDumper : DumperBase {
 			FileLayoutToMemoryLayout(ref data, metadataInfo, imageLayout);
 		FixSectionHeaders(data);
 		FixDotNetHeaders(data, metadataInfo, imageLayout);
+		RestoreCorHeaderFields(data, client, module, peInfo.FilePath, (int)imageLayout.CorHeaderAddress, repaired == "header");
 
 		File.WriteAllBytes(filePath, data);
 		return true;
+	}
+
+	unsafe byte[]? GetNewHeader(MetadataInfo metadataInfo, PEImageLayout imageLayout, bool inMemory, out string? repaired) {
+		repaired = null;
+		uint corOffset = (uint)(imageLayout.CorHeaderAddress - imageLayout.ImageBase);
+		uint corRVA = corOffset;
+		if (inMemory) {
+			// The difference between RVA and file offset is only known from the metadata directory
+			if (!process.TryReadUInt32((void*)(nuint)(imageLayout.CorHeaderAddress + 8), out uint metadataRVA) || metadataRVA == 0)
+				return null;
+			corRVA += metadataRVA - (uint)(metadataInfo.MetadataAddress - imageLayout.ImageBase);
+		}
+		var header = PEHeaderRebuilder.GetHeader(process, (nuint)imageLayout.ImageBase, inMemory ? ImageLayout.File : ImageLayout.Memory, corOffset, corRVA, out repaired);
+		if (repaired is not null)
+			Logger.Warning($"The PE header was damaged and has been repaired: {repaired}");
+		return header;
+	}
+
+	/// <summary>
+	/// Restore erased fields. Values come from the runtime or from the same module on disk, they are never guessed.
+	/// </summary>
+	static void RestoreCorHeaderFields(byte[] data, AADClient client, ModuleInfo module, string filePath, int corHeader, bool isNewHeader) {
+		const int Flags = 0x10, EntryPoint = 0x14, Resources = 0x18;
+		bool IsErased(int field) => BitConverter.ToUInt32(data, corHeader + field) == 0;
+		void Restore(int field, uint value) {
+			if (IsErased(field) && value != 0) {
+				BitConverter.GetBytes(value).CopyTo(data, corHeader + field);
+				Logger.Info($"COR20 header field at 0x{field:X2} was erased and has been restored: {Formatter.FormatHex(value)}");
+			}
+		}
+
+		if (IsErased(Flags) || IsErased(EntryPoint)) {
+			if (client.GetCorInfo(module, out var corInfo)) {
+				Restore(Flags, corInfo.Flags);
+				Restore(EntryPoint, corInfo.EntryPointToken);
+			}
+		}
+
+		bool hasResources;
+		Guid? mvid;
+		using (var dump = ModuleDefMD.Load(new PEImage(data, ImageLayout.Memory, false))) {
+			hasResources = dump.TablesStream.ManifestResourceTable.Rows != 0;
+			mvid = dump.Mvid;
+		}
+		bool areResourcesLost = hasResources && IsErased(Resources);
+		if ((areResourcesLost || IsErased(Flags) || IsErased(EntryPoint)) && File.Exists(filePath)) {
+			try {
+				using var original = ModuleDefMD.Load(File.ReadAllBytes(filePath));
+				if (mvid is not null && original.Mvid == mvid) {
+					var originalHeader = original.Metadata.ImageCor20Header;
+					Restore(Flags, (uint)originalHeader.Flags);
+					Restore(EntryPoint, originalHeader.EntryPointToken_or_RVA);
+					if (areResourcesLost) {
+						Restore(Resources, (uint)originalHeader.Resources.VirtualAddress);
+						Restore(Resources + 4, originalHeader.Resources.Size);
+					}
+				}
+			}
+			catch (Exception ex) {
+				Logger.Error($"Can't read the original module '{filePath}'");
+				Logger.Exception(ex);
+			}
+		}
+		if (hasResources && IsErased(Resources))
+			Logger.Warning("The address of the resources was erased and is not known, they are missing in the dump");
+
+		if (isNewHeader && !IsErased(EntryPoint)) {
+			// The new header is marked as a dll if the entry point was erased
+			int characteristics = BitConverter.ToInt32(data, 0x3C) + 0x16;
+			BitConverter.GetBytes((ushort)(BitConverter.ToUInt16(data, characteristics) & ~0x2000)).CopyTo(data, characteristics);
+		}
 	}
 
 	static bool FindModule(IEnumerable<AADClient> clients, nuint moduleHandle, [NotNullWhen(true)] out AADClient? client, [NotNullWhen(true)] out ModuleInfo? module) {
@@ -127,10 +201,10 @@ sealed class AntiAntiDumper : DumperBase {
 		}
 	}
 
-	static byte[]? DumpModule(uint processId, nuint moduleHandle, bool inMemory) {
+	static byte[]? DumpModule(uint processId, nuint moduleHandle, bool inMemory, byte[]? newHeader) {
 		var imageLayout = inMemory ? ImageLayout.File : ImageLayout.Memory;
 		var imageLayoutOld = imageLayout;
-		var data = PEImageDumper.Dump(processId, moduleHandle, ref imageLayout);
+		var data = PEImageDumper.Dump(processId, moduleHandle, ref imageLayout, newHeader);
 		if (data is null)
 			return null;
 		Debug2.Assert(imageLayoutOld == imageLayout);

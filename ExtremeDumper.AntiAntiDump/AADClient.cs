@@ -192,6 +192,16 @@ public sealed class AADClient : AADPipe {
 	}
 
 	/// <summary>
+	/// Get COR20 header fields of <paramref name="module"/> from the runtime
+	/// </summary>
+	/// <param name="module"></param>
+	/// <param name="corInfo"></param>
+	/// <returns></returns>
+	public bool GetCorInfo(ModuleInfo module, [NotNullWhen(true)] out Handlers.CorInfo? corInfo) {
+		return Invoke(AADCommand.GetCorInfo, module, out corInfo);
+	}
+
+	/// <summary>
 	/// Force-JIT loaded methods to warm up lazily-decrypted strings before a dump
 	/// </summary>
 	/// <param name="parameters"></param>

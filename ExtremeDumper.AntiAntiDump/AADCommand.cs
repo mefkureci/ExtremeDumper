@@ -12,6 +12,7 @@ enum AADCommand : uint {
 	GetPEInfo,
 	WarmupJit,
 	WaitForJitHit,
+	GetCorInfo,
 	// Client -> Server
 
 	Success = ushort.MaxValue + 1,

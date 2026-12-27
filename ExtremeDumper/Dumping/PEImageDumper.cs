@@ -23,14 +23,14 @@ static unsafe class PEImageDumper {
 	/// <param name="address"></param>
 	/// <param name="imageLayout"></param>
 	/// <returns></returns>
-	public static byte[]? Dump(uint processId, nuint address, ref ImageLayout imageLayout) {
+	public static byte[]? Dump(uint processId, nuint address, ref ImageLayout imageLayout, byte[]? newHeader = null) {
 		if (processId == 0)
 			throw new ArgumentNullException(nameof(processId));
 		if (address == 0)
 			throw new ArgumentNullException(nameof(address));
 
 		using var process = NativeProcess.Open(processId);
-		var peImage = Dump(process, address, ref imageLayout, out var missingRanges);
+		var peImage = Dump(process, address, ref imageLayout, out var missingRanges, newHeader);
 		if (missingRanges.Count != 0)
 			Logger.Warning($"Module at {Formatter.FormatHex(address)} is incomplete, unreadable memory was filled with zeros: {FormatRanges(address, missingRanges)}");
 		return peImage;
@@ -43,9 +43,36 @@ static unsafe class PEImageDumper {
 	/// <param name="address"></param>
 	/// <param name="imageLayout"></param>
 	/// <param name="missingRanges">Parts of the headers or sections which can't be read and are filled with zeros</param>
+	/// <param name="newHeader">Replaces the header in memory, see <see cref="PEHeaderRebuilder"/></param>
 	/// <returns></returns>
-	public static byte[]? Dump(NativeProcess process, nuint address, ref ImageLayout imageLayout, out List<(uint Offset, uint Size)> missingRanges) {
+	public static byte[]? Dump(NativeProcess process, nuint address, ref ImageLayout imageLayout, out List<(uint Offset, uint Size)> missingRanges, byte[]? newHeader = null) {
 		missingRanges = new List<(uint Offset, uint Size)>();
+		var peHeader = newHeader ?? ReadHeader(process, address, ref imageLayout);
+		if (peHeader is null)
+			return null;
+		using var peInfo = new PEImage(peHeader, false);
+		uint imageSize = GetImageSize(peInfo, imageLayout);
+		// 获取模块在内存中的大小
+
+		var peImage = new byte[imageSize];
+		var unreadRanges = ReadAvailable(process, address, peImage);
+		if (newHeader is not null)
+			Buffer.BlockCopy(newHeader, 0, peImage, 0, Math.Min(newHeader.Length, peImage.Length));
+		// 转储
+
+		foreach (var (offset, size) in GetContentRanges(peInfo, imageLayout, imageSize).Skip(newHeader is null ? 0 : 1)) {
+			foreach (var unread in unreadRanges) {
+				uint start = Math.Max(offset, unread.Offset);
+				uint end = Math.Min(offset + size, unread.Offset + unread.Size);
+				if (start < end)
+					missingRanges.Add((start, end - start));
+			}
+		}
+		// Gaps between sections may be unreadable in a complete image, only report lost content
+		return peImage;
+	}
+
+	static byte[]? ReadHeader(NativeProcess process, nuint address, ref ImageLayout imageLayout) {
 		var firstPageInfo = process.EnumeratePageInfos((void*)address, (void*)address).FirstOrDefault();
 		if (firstPageInfo is null || !IsValidPage(firstPageInfo))
 			return null;
@@ -60,24 +87,7 @@ static unsafe class PEImageDumper {
 		var peHeader = new byte[(int)Math.Min(headerSize, MaxHeaderSize)];
 		if (!process.TryReadBytes((void*)address, peHeader))
 			return null;
-		using var peInfo = new PEImage(peHeader, false);
-		uint imageSize = GetImageSize(peInfo, imageLayout);
-		// 获取模块在内存中的大小
-
-		var peImage = new byte[imageSize];
-		var unreadRanges = ReadAvailable(process, address, peImage);
-		// 转储
-
-		foreach (var (offset, size) in GetContentRanges(peInfo, imageLayout, imageSize)) {
-			foreach (var unread in unreadRanges) {
-				uint start = Math.Max(offset, unread.Offset);
-				uint end = Math.Min(offset + size, unread.Offset + unread.Size);
-				if (start < end)
-					missingRanges.Add((start, end - start));
-			}
-		}
-		// Gaps between sections may be unreadable in a complete image, only report lost content
-		return peImage;
+		return peHeader;
 	}
 
 	/// <summary>
@@ -121,6 +131,7 @@ static unsafe class PEImageDumper {
 	/// Get ranges of headers and sections which end up in the dumped file
 	/// </summary>
 	static IEnumerable<(uint Offset, uint Size)> GetContentRanges(PEImage peHeader, ImageLayout imageLayout, uint imageSize) {
+		// The header is the first range
 		yield return (0, Math.Min((uint)peHeader.ImageSectionHeaders.Last().EndOffset, imageSize));
 		foreach (var sectionHeader in peHeader.ImageSectionHeaders) {
 			uint offset = imageLayout == ImageLayout.File ? sectionHeader.PointerToRawData : (uint)sectionHeader.VirtualAddress;
@@ -136,7 +147,7 @@ static unsafe class PEImageDumper {
 		return string.Join(", ", ranges.Select(t => $"{Formatter.FormatHex(address + t.Offset)}-{Formatter.FormatHex(address + t.Offset + t.Size)}"));
 	}
 
-	static bool IsValidPage(PageInfo pageInfo) {
+	public static bool IsValidPage(PageInfo pageInfo) {
 		return pageInfo.Protection != 0 && (pageInfo.Protection & (MemoryProtection.NoAccess | MemoryProtection.Guard)) == 0 && (ulong)pageInfo.Size <= int.MaxValue;
 	}
 
