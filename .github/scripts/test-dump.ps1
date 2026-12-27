@@ -170,4 +170,161 @@ try {
 finally {
   Stop-Process -Id $target.Id -Force -ErrorAction SilentlyContinue
 }
+# Hostile images: every module below is broken on purpose, the way a protected or malicious program could do it.
+# They are read from disk straight into VirtualAlloc memory, so no intact copy exists in the managed heap.
+@'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+public static class Broken {
+  [DllImport("kernel32.dll")] static extern IntPtr VirtualAlloc(IntPtr address, IntPtr size, uint type, uint protect);
+  [DllImport("kernel32.dll")] static extern bool VirtualProtect(IntPtr address, IntPtr size, uint protect, out uint old);
+  [DllImport("kernel32.dll")] static extern bool ReadFile(IntPtr file, IntPtr buffer, int size, out int read, IntPtr overlapped);
+
+  static int Main(string[] args) {
+    string dir = args[1];
+    if (args[0] == "build") {
+      Build(dir);
+      return 0;
+    }
+    using (StreamWriter list = new StreamWriter(Path.Combine(dir, "addresses.tmp"))) {
+      foreach (string line in File.ReadAllLines(Path.Combine(dir, "images.txt"))) {
+        string[] p = line.Split('|');
+        list.WriteLine(p[0] + "|" + Load(Path.Combine(dir, p[0] + ".bin"), int.Parse(p[1])).ToInt64());
+      }
+    }
+    File.Move(Path.Combine(dir, "addresses.tmp"), Path.Combine(dir, "addresses.txt"));
+    Thread.Sleep(120000);
+    return 0;
+  }
+
+  static IntPtr Load(string path, int guard) {
+    using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read)) {
+      int size = (int)file.Length, read;
+      uint old;
+      IntPtr memory = VirtualAlloc(IntPtr.Zero, (IntPtr)size, 0x3000, 4);
+      if (memory == IntPtr.Zero || !ReadFile(file.SafeFileHandle.DangerousGetHandle(), memory, size, out read, IntPtr.Zero) || read != size)
+        throw new IOException(path);
+      if (guard != 0 && !VirtualProtect((IntPtr)(memory.ToInt64() + guard), (IntPtr)0x1000, 0x104, out old))
+        throw new IOException("VirtualProtect");
+      return memory;
+    }
+  }
+
+  static void Build(string dir) {
+    using (StreamWriter list = new StreamWriter(Path.Combine(dir, "images.txt"))) {
+      File.Copy(Path.Combine(dir, "TestLong.dll"), Path.Combine(dir, "TestLong.bin"));
+      list.WriteLine("TestLong|0");
+
+      // One page in the middle can't be read. It only holds resource data, so the metadata stays intact.
+      byte[] pe = Map(File.ReadAllBytes(Path.Combine(dir, "TestGuard.dll")), 0);
+      int guard = 0x1000;
+      while (!IsFilled(pe, guard)) guard += 0x1000;
+      File.WriteAllBytes(Path.Combine(dir, "TestGuard.bin"), pe);
+      list.WriteLine("TestGuard|" + guard);
+
+      // The memory region is bigger than the image
+      File.WriteAllBytes(Path.Combine(dir, "TestExtra.bin"), Map(File.ReadAllBytes(Path.Combine(dir, "TestExtra.dll")), 0x10000));
+      list.WriteLine("TestExtra|0");
+
+      // FileAlignment is 0
+      pe = File.ReadAllBytes(Path.Combine(dir, "TestAlign.dll"));
+      Set(pe, BitConverter.ToInt32(pe, 0x3C) + 0x18 + 0x24, 0);
+      File.WriteAllBytes(Path.Combine(dir, "TestAlign.bin"), pe);
+      list.WriteLine("TestAlign|0");
+
+      // SizeOfRawData of the last section is about 2 GB
+      pe = Map(File.ReadAllBytes(Path.Combine(dir, "TestRaw.dll")), 0);
+      int nt = BitConverter.ToInt32(pe, 0x3C);
+      int last = nt + 0x18 + BitConverter.ToUInt16(pe, nt + 0x14) + 40 * (BitConverter.ToUInt16(pe, nt + 6) - 1);
+      Set(pe, last + 0x10, 0x7FFFFE00);
+      File.WriteAllBytes(Path.Combine(dir, "TestRaw.bin"), pe);
+      list.WriteLine("TestRaw|0");
+    }
+  }
+
+  static void Set(byte[] data, int offset, int value) {
+    BitConverter.GetBytes(value).CopyTo(data, offset);
+  }
+
+  static bool IsFilled(byte[] data, int offset) {
+    for (int i = 0; i < 0x1000; i++)
+      if (data[offset + i] != 0xA5) return false;
+    return true;
+  }
+
+  // File layout -> memory layout
+  static byte[] Map(byte[] pe, int extra) {
+    int nt = BitConverter.ToInt32(pe, 0x3C);
+    byte[] image = new byte[BitConverter.ToInt32(pe, nt + 0x18 + 0x38) + extra];
+    Buffer.BlockCopy(pe, 0, image, 0, BitConverter.ToInt32(pe, nt + 0x18 + 0x3C));
+    int section = nt + 0x18 + BitConverter.ToUInt16(pe, nt + 0x14);
+    for (int i = 0; i < BitConverter.ToUInt16(pe, nt + 6); i++, section += 40)
+      Buffer.BlockCopy(pe, BitConverter.ToInt32(pe, section + 20), image, BitConverter.ToInt32(pe, section + 12), BitConverter.ToInt32(pe, section + 16));
+    return image;
+  }
+}
+'@ | Set-Content "$work\broken.cs"
+& $csc /nologo /platform:$platform /out:"$work\Broken.exe" "$work\broken.cs"
+$resource = New-Object byte[] 0x10000
+for ($i = 0; $i -lt $resource.Length; $i++) { $resource[$i] = 0xA5 }
+[IO.File]::WriteAllBytes("$work\fill.res", $resource)
+foreach ($name in 'TestLong', 'TestGuard', 'TestExtra', 'TestAlign', 'TestRaw') {
+  "public class $name { public static int Value() { return 3; } }" | Set-Content "$work\$name.cs"
+  $options = @('/nologo', '/target:library', "/out:$work\$name.dll", "$work\$name.cs")
+  if ($name -eq 'TestGuard') { $options += "/resource:$work\fill.res,fill" }
+  & $csc $options
+}
+# Windows does not accept file names longer than 255 characters, an assembly name can be longer
+$longName = 'L' * 300
+$module = $dnlibLoad.Invoke($null, @([IO.File]::ReadAllBytes("$work\TestLong.dll"), $null))
+$module.Assembly.Name = [Activator]::CreateInstance($dnlib.GetType('dnlib.DotNet.UTF8String', $true), @([string]$longName))
+$module.Write("$work\TestLong.dll")
+$module.Dispose()
+& "$work\Broken.exe" build $work
+if ($LASTEXITCODE) { throw 'The broken images could not be built' }
+
+$target = Start-Process "$work\Broken.exe" -ArgumentList 'run', "`"$work`"" -PassThru
+try {
+  for ($i = 0; $i -lt 40 -and -not (Test-Path "$work\addresses.txt"); $i++) { Start-Sleep -Milliseconds 500 }
+  $addresses = @{}
+  foreach ($line in Get-Content "$work\addresses.txt") { $p = $line.Split('|'); $addresses[$p[0]] = [UIntPtr][uint64]$p[1] }
+  $id = [uint32]$target.Id
+  $all = "$work\broken"
+  New-Item -ItemType Directory $all | Out-Null
+
+  Check 'broken images: dump process completes' {
+    $dumper = $create.Invoke($null, @($id, [Enum]::Parse($dumperType, 'Normal')))
+    try { "$($dumper.DumpProcess($all)) files" } finally { $dumper.Dispose() }
+  }
+  Check 'broken images: 300 character assembly name' {
+    $files = @(Get-ChildItem $all -Filter 'LLLL*')
+    if ($files.Count -ne 1) { throw "$($files.Count) files" }
+    Assert-Dump $files[0].FullName $longName
+  }
+  Check 'broken images: guard page is reported as .partial' {
+    Assert-Dump "$all\TestGuard.partial.dll" 'TestGuard'
+    if (Test-Path "$all\TestGuard.dll") { throw 'The incomplete dump looks complete' }
+  }
+  Check 'broken images: region bigger than the image' { Assert-Dump "$all\TestExtra.dll" 'TestExtra' }
+  Check 'broken images: FileAlignment 0' { Assert-Dump "$all\TestAlign.dll" 'TestAlign' }
+  Check 'broken images: huge SizeOfRawData' {
+    Assert-Dump "$all\TestRaw.dll" 'TestRaw'
+    $size = (Get-Item "$all\TestRaw.dll").Length
+    if ($size -gt 1MB) { throw "$size bytes" }
+  }
+  foreach ($name in 'TestGuard', 'TestExtra', 'TestRaw') {
+    Check "broken images: single module $name" {
+      $path = "$work\single-$name.dll"
+      $dumper = $create.Invoke($null, @($id, [Enum]::Parse($dumperType, 'Normal')))
+      try { if (-not $dumper.DumpModule($addresses[$name], $memoryLayout, $path)) { throw 'DumpModule returned false' } }
+      finally { $dumper.Dispose() }
+      Assert-Dump $path $name
+    }
+  }
+}
+finally {
+  Stop-Process -Id $target.Id -Force -ErrorAction SilentlyContinue
+}
 if ($script:failed) { throw "$script:failed checks failed" }
