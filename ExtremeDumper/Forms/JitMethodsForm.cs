@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
 using ExtremeDumper.AntiAntiDump;
@@ -56,7 +57,8 @@ partial class JitMethodsForm : Form {
 					return;
 				}
 
-				client = AADExtensions.EnumerateAADClients(processId).FirstOrDefaultClientFor(moduleInfo);
+				// The wait blocks its connection, the module list and the dump keep using the shared one
+				client = SharedAADClientManager.GetWaitClients(processId).SelectMany(t => t).FirstOrDefaultClientFor(moduleInfo);
 				if (client is null) {
 					Logger.Error("Can't find an AntiAntiDump client owning this module.");
 					return;

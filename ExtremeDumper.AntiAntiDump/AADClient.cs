@@ -10,6 +10,7 @@ namespace ExtremeDumper.AntiAntiDump;
 /// Anti anti dump client
 /// </summary>
 public sealed class AADClient : AADPipe {
+	readonly object invokeLock = new();
 	AADClient[]? multiDomainClients;
 	readonly AADClient? mainClient;
 	RuntimeInfo? runtimeInfoCache;
@@ -206,28 +207,31 @@ public sealed class AADClient : AADPipe {
 	/// <param name="parameters"></param>
 	/// <param name="result"></param>
 	/// <returns></returns>
-	/// <remarks>This call blocks the underlying pipe for up to <see cref="Handlers.WaitForJitHitParameters.TimeoutMs"/> — always invoke it from a background <see cref="System.Threading.Tasks.Task"/>, never the UI thread.</remarks>
+	/// <remarks>This call blocks this client for up to <see cref="Handlers.WaitForJitHitParameters.TimeoutMs"/> — always invoke it from a background <see cref="System.Threading.Tasks.Task"/>, never the UI thread.</remarks>
 	public bool WaitForJitHit(Handlers.WaitForJitHitParameters parameters, [NotNullWhen(true)] out Handlers.WaitForJitHitResult? result) {
 		return Invoke(AADCommand.WaitForJitHit, parameters, out result);
 	}
 
 	bool Invoke<T>(AADCommand command, ISerializable parameters, [NotNullWhen(true)] out T? result) where T : class, ISerializable {
-		result = null;
-		if (!IsConnected)
-			return false;
-		var r = InvokeOne(command, parameters, out var result2);
-		Debug2.Assert(r != ExecutionResult.UnknownCommand);
-		// internal error, we should fix it
-		switch (r) {
-		case ExecutionResult.IOError:
-		case ExecutionResult.Disconnect:
-			Disconnect();
-			return false;
-		case ExecutionResult.Success:
-			result = result2 as T;
-			return result is not null;
-		default:
-			return false;
+		// A request and its response must not be mixed with those of another thread
+		lock (invokeLock) {
+			result = null;
+			if (!IsConnected)
+				return false;
+			var r = InvokeOne(command, parameters, out var result2);
+			Debug2.Assert(r != ExecutionResult.UnknownCommand);
+			// internal error, we should fix it
+			switch (r) {
+			case ExecutionResult.IOError:
+			case ExecutionResult.Disconnect:
+				Disconnect();
+				return false;
+			case ExecutionResult.Success:
+				result = result2 as T;
+				return result is not null;
+			default:
+				return false;
+			}
 		}
 	}
 

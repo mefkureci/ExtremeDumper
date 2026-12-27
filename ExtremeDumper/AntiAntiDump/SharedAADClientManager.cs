@@ -10,6 +10,7 @@ namespace ExtremeDumper.AntiAntiDump;
 
 static class SharedAADClientManager {
 	static readonly Dictionary<uint, List<AADClients>> cache = new();
+	static readonly Dictionary<uint, List<AADClients>> waitCache = new();
 	static readonly object lockObj = new();
 
 	public static List<AADClients> GetAADClients(uint processId) {
@@ -18,10 +19,18 @@ static class SharedAADClientManager {
 
 	public static List<AADClients> GetAADClients(uint processId, int timeout) {
 		lock (lockObj)
-			return GetAADClients_NoLock(processId, timeout);
+			return GetAADClients_NoLock(cache, processId, timeout);
 	}
 
-	static List<AADClients> GetAADClients_NoLock(uint processId, int timeout) {
+	/// <summary>
+	/// Second connection for calls which block for a long time, so that <see cref="GetAADClients(uint)"/> stays usable meanwhile
+	/// </summary>
+	public static List<AADClients> GetWaitClients(uint processId) {
+		lock (lockObj)
+			return GetAADClients_NoLock(waitCache, processId, 1000);
+	}
+
+	static List<AADClients> GetAADClients_NoLock(Dictionary<uint, List<AADClients>> cache, uint processId, int timeout) {
 		if (cache.TryGetValue(processId, out var clients)) {
 			if (clients.First().First().IsConnected) {
 				Debug2.Assert(clients.All(t => t.All(t => t.IsConnected)));

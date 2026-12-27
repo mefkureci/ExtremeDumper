@@ -211,11 +211,12 @@ sealed class AntiAntiDumper : DumperBase {
 			var pStorageHeader = (STORAGEHEADER*)((byte*)pStorageSignature + 0x10 + pStorageSignature->iVersionString);
 			pStorageHeader->fFlags = 0x0;
 			pStorageHeader->pad = 0x0;
-			pStorageHeader->iStreams = 0x5;
 			// Set StorageHeader
+			ushort streams = 0;
 			var pStreamHeader = (uint*)((byte*)pStorageHeader + sizeof(STORAGEHEADER));
 			var tableStream = metadataInfo.TableStream;
 			if (!tableStream.IsInvalid) {
+				streams++;
 				*pStreamHeader = (uint)tableStream.Address;
 				*pStreamHeader -= (uint)metadataInfo.MetadataAddress;
 				pStreamHeader++;
@@ -227,6 +228,7 @@ sealed class AntiAntiDumper : DumperBase {
 			// Set #~ or #-
 			var stringHeap = metadataInfo.StringHeap;
 			if (!stringHeap.IsInvalid) {
+				streams++;
 				*pStreamHeader = (uint)stringHeap.Address;
 				*pStreamHeader -= (uint)metadataInfo.MetadataAddress;
 				pStreamHeader++;
@@ -242,6 +244,7 @@ sealed class AntiAntiDumper : DumperBase {
 			// Set #Strings
 			var userStringHeap = metadataInfo.UserStringHeap;
 			if (!userStringHeap.IsInvalid) {
+				streams++;
 				*pStreamHeader = (uint)userStringHeap.Address;
 				*pStreamHeader -= (uint)metadataInfo.MetadataAddress;
 				pStreamHeader++;
@@ -253,6 +256,7 @@ sealed class AntiAntiDumper : DumperBase {
 			// Set #US
 			var guidHeap = metadataInfo.GuidHeap;
 			if (!guidHeap.IsInvalid) {
+				streams++;
 				*pStreamHeader = (uint)guidHeap.Address;
 				*pStreamHeader -= (uint)metadataInfo.MetadataAddress;
 				pStreamHeader++;
@@ -266,6 +270,7 @@ sealed class AntiAntiDumper : DumperBase {
 			// Set #GUID
 			var blobHeap = metadataInfo.BlobHeap;
 			if (!blobHeap.IsInvalid) {
+				streams++;
 				*pStreamHeader = (uint)blobHeap.Address;
 				*pStreamHeader -= (uint)metadataInfo.MetadataAddress;
 				pStreamHeader++;
@@ -277,6 +282,8 @@ sealed class AntiAntiDumper : DumperBase {
 				pStreamHeader++;
 			}
 			// Set #GUID
+			pStorageHeader->iStreams = streams;
+			// Only count the streams which exist, #US is optional for example
 			switch (GetCorLibVersion(data).Major) {
 			case 2:
 				versionString = Encoding.ASCII.GetBytes("v2.0.50727");

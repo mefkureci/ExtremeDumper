@@ -80,11 +80,47 @@ partial class ModulesForm : Form {
 	}
 
 	/// <summary>
-	/// Shared save-dialog + dump + log flow, used by the manual dump button (this method) and,
-	/// starting in Task 8, by the hit-triggered auto-dump path — kept as one method so both stay
-	/// in sync instead of duplicating the file-naming/dialog logic.
+	/// Ask for the path, then dump. Used by the manual dump button.
 	/// </summary>
 	async Task PromptAndDumpAsync(ModuleInfo module) {
+		if (!PromptDumpPath(module, out var filePath))
+			return;
+
+		bool result = await Task.Run(() => DumpModule(module.ImageBase, GetImageLayout(module), filePath));
+		if (result)
+			Logger.Info($"Dump module successfully. Image was saved to: {filePath}");
+		else
+			Logger.Error("Fail to dump module.");
+	}
+
+	/// <summary>
+	/// Dump first, then ask for the path. The code can be encrypted again or the process can exit while the dialog is open.
+	/// </summary>
+	async Task DumpAndPromptAsync(ModuleInfo module) {
+		var directory = Path.Combine(Path.GetTempPath(), "ExtremeDumper");
+		var capturePath = Path.Combine(directory, $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.bin");
+		bool result = await Task.Run(() => {
+			Directory.CreateDirectory(directory);
+			return DumpModule(module.ImageBase, GetImageLayout(module), capturePath);
+		});
+		if (!result) {
+			Logger.Error("Fail to dump module.");
+			return;
+		}
+
+		Logger.Info($"Module was captured to: {capturePath}");
+		if (!PromptDumpPath(module, out var filePath)) {
+			Logger.Info($"No path was selected, the captured module is kept at: {capturePath}");
+			return;
+		}
+		await Task.Run(() => {
+			File.Copy(capturePath, filePath, true);
+			File.Delete(capturePath);
+		});
+		Logger.Info($"Dump module successfully. Image was saved to: {filePath}");
+	}
+
+	bool PromptDumpPath(ModuleInfo module, out string selectedPath) {
 		string filePath = EnsureValidFileName(module.Name);
 		if (filePath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || filePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
 			filePath = PathInsertPostfix(filePath, ".dump");
@@ -92,15 +128,13 @@ partial class ModulesForm : Form {
 			filePath += ".dump.dll";
 		sfdlgDumped.FileName = filePath;
 		sfdlgDumped.InitialDirectory = Path.GetDirectoryName(process.FilePath);
-		if (sfdlgDumped.ShowDialog() != DialogResult.OK)
-			return;
+		bool selected = sfdlgDumped.ShowDialog() == DialogResult.OK;
+		selectedPath = sfdlgDumped.FileName;
+		return selected;
+	}
 
-		var imageLayout = module is DotNetModuleInfo dnModule && dnModule.InMemory ? ImageLayout.File : ImageLayout.Memory;
-		bool result = await Task.Run(() => DumpModule(module.ImageBase, imageLayout, sfdlgDumped.FileName));
-		if (result)
-			Logger.Info($"Dump module successfully. Image was saved to: {sfdlgDumped.FileName}");
-		else
-			Logger.Error("Fail to dump module.");
+	static ImageLayout GetImageLayout(ModuleInfo module) {
+		return module is DotNetModuleInfo dnModule && dnModule.InMemory ? ImageLayout.File : ImageLayout.Memory;
 	}
 
 	void WarmupJit(ExtremeDumper.Diagnostics.ModuleInfo module) {
@@ -220,7 +254,7 @@ partial class ModulesForm : Form {
 		}
 
 		try {
-			await PromptAndDumpAsync(module);
+			await DumpAndPromptAsync(module);
 		}
 		catch (Exception ex) {
 			Logger.Error("Exception occurred while dumping module");
