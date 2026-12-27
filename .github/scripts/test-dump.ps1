@@ -498,17 +498,24 @@ try {
   # Last, because it left the shared connection unusable before requests were locked
   Check 'shared channel: parallel requests' {
     $worker = {
-      param($client, $count)
+      param($client, $expected)
       for ($i = 0; $i -lt 150; $i++) {
         $modules = $null
         if (-not $client.GetModules([ref]$modules)) { return "request $i failed" }
-        if (@($modules).Count -ne $count) { return "request $i returned $(@($modules).Count) of $count modules" }
+        $names = @($modules | ForEach-Object { $_.AssemblyName }) -join ','
+        if ($names -ne $expected) { return "request $i returned '$names' instead of '$expected'" }
       }
       'ok'
     }
-    $tasks = @(1..4 | ForEach-Object { Start-Background $worker @($client, $count) })
+    # Listed again: AntiAntiDump loads 20 helper assemblies into the target when it reads PE info for the first time
+    $now = $null
+    if (-not $client.GetModules([ref]$now)) { throw 'GetModules failed' }
+    $helpers = @($now | Where-Object { $_.AssemblyName -match '^00000[0-3]0[0-4]$' }).Count
+    if (@($now).Count - $helpers -ne $count) { throw "$(@($now).Count) modules, $helpers helpers, $count expected" }
+    $expected = @($now | ForEach-Object { $_.AssemblyName }) -join ','
+    $tasks = @(1..4 | ForEach-Object { Start-Background $worker @($client, $expected) })
     foreach ($task in $tasks) { $r = "$(Wait-Background $task 20000)"; if ($r -ne 'ok') { throw $r } }
-    '4 x 150 requests'
+    "4 x 150 requests, $(@($now).Count) modules, $helpers of them helpers"
   }
 }
 finally {
