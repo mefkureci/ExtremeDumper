@@ -401,7 +401,7 @@ $closeDialog = {
 "@
   for ($i = 0; $i -lt 100; $i++) {
     $window = [IntPtr]::Zero
-    while (($window = $type::FindWindowEx([IntPtr]::Zero, $window, '#32770', $null)) -ne [IntPtr]::Zero) {
+    while (($window = $type::FindWindowEx([IntPtr]::Zero, $window, '#32770', [NullString]::Value)) -ne [IntPtr]::Zero) {
       $owner = [uint32]0
       [void]$type::GetWindowThreadProcessId($window, [ref]$owner)
       if ($owner -ne $id) { continue }
@@ -474,24 +474,7 @@ try {
     "$seen, kept after cancel: $($files[0].Name)"
   }
 
-  Check 'shared channel: parallel requests' {
-    $worker = {
-      param($client, $count)
-      for ($i = 0; $i -lt 150; $i++) {
-        $modules = $null
-        if (-not $client.GetModules([ref]$modules)) { return "request $i failed" }
-        if (@($modules).Count -ne $count) { return "request $i returned $(@($modules).Count) of $count modules" }
-      }
-      'ok'
-    }
-    $tasks = @(1..4 | ForEach-Object { Start-Background $worker @($client, $count) })
-    foreach ($task in $tasks) { $r = "$(Wait-Background $task 20000)"; if ($r -ne 'ok') { throw $r } }
-    '4 x 150 requests'
-  }
-
   Check 'module list while a hit-trigger is waiting' {
-    # A new connection if the check above broke the shared one
-    $client = @($enumerateClients.Invoke($null, @($id)))[0]
     $base = [UIntPtr][uint64](Get-Process -Id $target.Id).MainModule.BaseAddress.ToInt64()
     $never = @((Get-DumperType 'Diagnostics.JitAnalyzer').GetMethod('EnumerateMethods', $flags).Invoke($null, @($id, $base))) | Where-Object { $_.Name -eq 'Never' }
     $p = [Activator]::CreateInstance($client.GetType().Assembly.GetType('ExtremeDumper.AntiAntiDump.Handlers.WaitForJitHitParameters'))
@@ -510,6 +493,22 @@ try {
     $outcome = "$(Wait-Background $wait 20000)"
     if ($elapsed -gt 4000 -or [int]$r -lt $count -or $outcome -ne 'outcome 1') { throw "list: $r of $count after $elapsed ms, wait: $outcome (1 = timeout, expected)" }
     "list after $elapsed ms, wait: $outcome"
+  }
+
+  # Last, because it left the shared connection unusable before requests were locked
+  Check 'shared channel: parallel requests' {
+    $worker = {
+      param($client, $count)
+      for ($i = 0; $i -lt 150; $i++) {
+        $modules = $null
+        if (-not $client.GetModules([ref]$modules)) { return "request $i failed" }
+        if (@($modules).Count -ne $count) { return "request $i returned $(@($modules).Count) of $count modules" }
+      }
+      'ok'
+    }
+    $tasks = @(1..4 | ForEach-Object { Start-Background $worker @($client, $count) })
+    foreach ($task in $tasks) { $r = "$(Wait-Background $task 20000)"; if ($r -ne 'ok') { throw $r } }
+    '4 x 150 requests'
   }
 }
 finally {
