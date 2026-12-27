@@ -270,8 +270,8 @@ partial class ModulesForm : Form {
 		if (!TryGetSelectedModule(out var module))
 			return;
 
-		if (module.FilePath != "InMemory")
-			Process.Start("explorer.exe", $"/select,{module.FilePath}");
+		if (Utils.CanRevealInExplorer(module.FilePath))
+			Process.Start("explorer.exe", $"/select,\"{module.FilePath}\"");
 	}
 
 	async void mnuEnableAntiAntiDump_Click(object sender, EventArgs e) {

@@ -76,7 +76,8 @@ partial class InjectingForm : Form {
 					Logger.Error("Failed to inject");
 				Invoke(() => {
 					btInject.Enabled = true;
-					Text = Text.Substring(0, Text.Length - 6);
+					if (Text.EndsWith("Waiting..."))
+						Text = Text.Substring(0, Text.Length - "Waiting...".Length);
 				});
 			}) { IsBackground = true }.Start();
 		}

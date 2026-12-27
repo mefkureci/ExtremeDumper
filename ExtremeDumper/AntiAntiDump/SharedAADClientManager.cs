@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Linq;
 using ExtremeDumper.Diagnostics;
 using ExtremeDumper.Injecting;
-using ExtremeDumper.Logging;
 
 namespace ExtremeDumper.AntiAntiDump;
 
@@ -51,8 +50,12 @@ static class SharedAADClientManager {
 			clients.Add(SetupAADClients(processId, timeout, InjectionClrVersion.V2));
 		if (dotNetProcessInfo.HasCLR4)
 			clients.Add(SetupAADClients(processId, timeout, InjectionClrVersion.V4));
-		if (dotNetProcessInfo.HasCoreCLR)
-			Logger.Warning("Currently AntiAntiDump mode doesn't support CoreCLR");
+		if (clients.Count == 0) {
+			// Don't cache an empty list: the next call would crash on First() instead of repeating this message
+			if (dotNetProcessInfo.HasCoreCLR)
+				throw new NotSupportedException("AntiAntiDump mode doesn't support CoreCLR (.NET Core / .NET 5+) yet");
+			throw new InvalidOperationException("No supported CLR (CLR 2.x or 4.x) found in the target process");
+		}
 		cache.Add(processId, clients);
 		return clients;
 	}

@@ -671,6 +671,8 @@ finally {
   Stop-Process -Id $target.Id -Force -ErrorAction SilentlyContinue
 }
 # A long-lived CoreCLR (.NET 8) process: AntiAntiDump doesn't support it yet and must say so clearly, twice
+# Only on x64: a 32-bit ExtremeDumper can't inspect a 64-bit process, and the x86 .NET runtime may be absent on the runner
+if ($platform -eq 'x64') {
 $coreOk = $true
 $coreProj = "$work\core"
 New-Item -ItemType Directory $coreProj -Force | Out-Null
@@ -716,6 +718,7 @@ if ($coreOk) {
   finally {
     Stop-Process -Id $coreTarget.Id -Force -ErrorAction SilentlyContinue
   }
+}
 }
 
 $utils = Get-DumperType 'Forms.Utils'

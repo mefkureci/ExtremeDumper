@@ -148,7 +148,8 @@ partial class ProcessesForm : Form {
 		if (!TryGetSelectedProcess(out var process))
 			return;
 
-		Process.Start("explorer.exe", $"/select,{process.FilePath}");
+		if (Utils.CanRevealInExplorer(process.FilePath))
+			Process.Start("explorer.exe", $"/select,\"{process.FilePath}\"");
 	}
 	#endregion
 

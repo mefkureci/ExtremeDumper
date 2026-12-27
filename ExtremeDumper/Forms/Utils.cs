@@ -11,6 +11,13 @@ namespace ExtremeDumper.Forms;
 static class Utils {
 	public static Color DotNetColor => Color.YellowGreen;
 
+	/// <summary>
+	/// Whether "Goto Location" can reveal <paramref name="filePath"/>. In-memory modules have no file on disk.
+	/// </summary>
+	public static bool CanRevealInExplorer(string? filePath) {
+		return !string.IsNullOrEmpty(filePath) && filePath != "InMemory" && System.IO.File.Exists(filePath);
+	}
+
 	public static void EnableDoubleBuffer(ListView listView) {
 		typeof(ListView).InvokeMember("DoubleBuffered", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.SetProperty, null, listView, new object[] { true });
 	}
